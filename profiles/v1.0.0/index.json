@@ -1,0 +1,166 @@
+{
+  "actionVersion": "v1.0.0",
+  "count": 16,
+  "profiles": [
+    {
+      "id": "crest",
+      "name": "CREST",
+      "category": "Accreditation & Baseline",
+      "version": "1.0.0",
+      "focusArea": "General technical security assurance, OWASP/PTES-aligned web, API, and auth testing.",
+      "rigorWeight": 1,
+      "promptDigest": "sha256:6c984e7c44d1dac09c5c54c84df98ba9711cdf80b0b24252639775aafead5956",
+      "githubPromptPath": "profiles/v1.0.0/crest.md"
+    },
+    {
+      "id": "fedramp-3pao",
+      "name": "FedRAMP 3PAO",
+      "category": "Government & Public Sector",
+      "version": "1.0.0",
+      "focusArea": "US federal cloud controls, boundary isolation, FIPS/crypto hygiene, and access control rigor.",
+      "rigorWeight": 1.15,
+      "promptDigest": "sha256:8a502fd65bb344636a9127d14a5a4b50be90378b6150fdcbb049cbba95bb534e",
+      "githubPromptPath": "profiles/v1.0.0/fedramp-3pao.md"
+    },
+    {
+      "id": "ncsc-check",
+      "name": "NCSC CHECK",
+      "category": "Government & Public Sector",
+      "version": "1.0.0",
+      "focusArea": "UK public-sector and government system security baselines.",
+      "rigorWeight": 1.1,
+      "promptDigest": "sha256:ba71b596590073a244ccacc490ee39472763bec5b1d01e36081dd8fe0c99b720",
+      "githubPromptPath": "profiles/v1.0.0/ncsc-check.md"
+    },
+    {
+      "id": "nist-sp-800-115",
+      "name": "NIST SP 800-115",
+      "category": "Government & Public Sector",
+      "version": "1.0.0",
+      "focusArea": "Technical security testing and assessment methodology.",
+      "rigorWeight": 1.05,
+      "promptDigest": "sha256:480ed106c8513ea5d4173916038ad0e1e57edd741b342a312e50da79dabe6959",
+      "githubPromptPath": "profiles/v1.0.0/nist-sp-800-115.md"
+    },
+    {
+      "id": "tiber-eu",
+      "name": "TIBER-EU",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "EU intelligence-led red teaming and critical-function attack paths.",
+      "rigorWeight": 1.2,
+      "promptDigest": "sha256:d4174d7dc1cc0ca3c5550fdcc4459b4bbf5e41469c7d15da61de06f07e38a516",
+      "githubPromptPath": "profiles/v1.0.0/tiber-eu.md"
+    },
+    {
+      "id": "dora-tlpt",
+      "name": "DORA TLPT",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "EU Digital Operational Resilience Act threat-led testing and ICT resilience.",
+      "rigorWeight": 1.2,
+      "promptDigest": "sha256:e8bf53ca17d15e853d0cb28525902afee5695449b3de02cb662e40e6d9a1038c",
+      "githubPromptPath": "profiles/v1.0.0/dora-tlpt.md"
+    },
+    {
+      "id": "cbest",
+      "name": "CBEST",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "UK financial sector threat-led adversarial simulation.",
+      "rigorWeight": 1.2,
+      "promptDigest": "sha256:3a704b49477153916d2849b8b7d0c1fe783d7d8dd6421c28f7bbf15cbbb5aea1",
+      "githubPromptPath": "profiles/v1.0.0/cbest.md"
+    },
+    {
+      "id": "pci-dss-qsa",
+      "name": "PCI DSS / QSA",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "Cardholder data environment (CDE) segmentation, payment flows, and Req 11.4 coverage.",
+      "rigorWeight": 1.15,
+      "promptDigest": "sha256:cf5faffeac10e9ea4434db677a61d3f684db46916179988c981043189f42ce8d",
+      "githubPromptPath": "profiles/v1.0.0/pci-dss-qsa.md"
+    },
+    {
+      "id": "icast",
+      "name": "iCAST",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "Hong Kong financial sector intelligence-led cyber attack simulation.",
+      "rigorWeight": 1.15,
+      "promptDigest": "sha256:0140f5c9bdcced23ddcdc63774742c6b24a2ebe6896963650bd4a29baecc454a",
+      "githubPromptPath": "profiles/v1.0.0/icast.md"
+    },
+    {
+      "id": "star-fs",
+      "name": "STAR-FS",
+      "category": "Financial & Threat-Led (TLPT)",
+      "version": "1.0.0",
+      "focusArea": "CREST financial services threat-led assessment methodology.",
+      "rigorWeight": 1.15,
+      "promptDigest": "sha256:94a9ea6b1c518df7e40d0b64a18995e9dbcef37510a54454697bf683b2efaada",
+      "githubPromptPath": "profiles/v1.0.0/star-fs.md"
+    },
+    {
+      "id": "soc2-type2",
+      "name": "SOC 2 (Type II)",
+      "category": "Enterprise & Regulatory",
+      "version": "1.0.0",
+      "focusArea": "Trust Services Criteria (Security, Availability, Confidentiality) logic and access checks.",
+      "rigorWeight": 1,
+      "promptDigest": "sha256:53449678dcf29a6bcbb10ea7fbddd70838b05bbf7d07a54096d4e8589f62eaa1",
+      "githubPromptPath": "profiles/v1.0.0/soc2-type2.md"
+    },
+    {
+      "id": "iso-27001",
+      "name": "ISO/IEC 27001",
+      "category": "Enterprise & Regulatory",
+      "version": "1.0.0",
+      "focusArea": "Annex A technical controls, secure development, and cryptography checks.",
+      "rigorWeight": 1,
+      "promptDigest": "sha256:72263ee974f400ff2166df9aef89e390c30ab7d695b32a24edf00bccbe91f9b9",
+      "githubPromptPath": "profiles/v1.0.0/iso-27001.md"
+    },
+    {
+      "id": "hipaa",
+      "name": "HIPAA",
+      "category": "Enterprise & Regulatory",
+      "version": "1.0.0",
+      "focusArea": "ePHI data handling, authorization boundaries, and audit-logging checks.",
+      "rigorWeight": 1.1,
+      "promptDigest": "sha256:a6ef2568daf383139be256c5f2dbcf8081467d3ffdbce7bdd615ea5496e3108d",
+      "githubPromptPath": "profiles/v1.0.0/hipaa.md"
+    },
+    {
+      "id": "nis2",
+      "name": "NIS2",
+      "category": "Enterprise & Regulatory",
+      "version": "1.0.0",
+      "focusArea": "EU essential/important entity vulnerability handling and supply-chain security.",
+      "rigorWeight": 1.05,
+      "promptDigest": "sha256:3cba7f5e7a9efca9e43335fa35c41ef2db6d523cf1aba8f6255557aef05d661f",
+      "githubPromptPath": "profiles/v1.0.0/nis2.md"
+    },
+    {
+      "id": "owasp-asvs",
+      "name": "OWASP ASVS",
+      "category": "Application & AI-Specific",
+      "version": "1.0.0",
+      "focusArea": "Deep application security verification (L1/L2/L3) across auth, session, and input validation.",
+      "rigorWeight": 1.1,
+      "promptDigest": "sha256:b9d306a428a7bf2f2497e0e8539c6ced4f4ac275392e2e5931e781c532556511",
+      "githubPromptPath": "profiles/v1.0.0/owasp-asvs.md"
+    },
+    {
+      "id": "owasp-llm-agentic",
+      "name": "OWASP LLM & Agentic",
+      "category": "Application & AI-Specific",
+      "version": "1.0.0",
+      "focusArea": "Prompt injection, tool-use abuse, data exfiltration, and insecure plugin/MCP boundaries.",
+      "rigorWeight": 1.15,
+      "promptDigest": "sha256:47b38f4a50814276c5761f1f8635ec057ae8c1b3ed5893d48d2e869d4152835e",
+      "githubPromptPath": "profiles/v1.0.0/owasp-llm-agentic.md"
+    }
+  ]
+}

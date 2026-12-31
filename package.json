@@ -1,0 +1,32 @@
+{
+  "name": "23security-actions",
+  "version": "1.0.0",
+  "description": "Open-source versioned GitHub Actions, methodology-aligned security prompt profiles, zero-code-access runner, and CLI verifier for 23Security (23Security.com.au)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "23sec-runner": "./dist/runner/cli.js",
+    "23sec-verify": "./dist/cli/verify.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "profiles:generate": "tsx scripts/generate-profiles.ts",
+    "profiles:verify": "tsx scripts/verify-profiles.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "tsx": "^4.19.4",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  }
+}

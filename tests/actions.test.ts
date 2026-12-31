@@ -1,0 +1,283 @@
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { webcrypto } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import {
+  APPROVED_MODEL_IDS,
+  assertUntamperedRunnerEnvironment,
+  getApprovedModelSpec,
+} from "../src/models.js";
+import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
+import { compute23SecScore } from "../src/scoring.js";
+import { validateSanitizedRunPayload } from "../src/sanitizer.js";
+import { readRepositoryReadOnly } from "../src/repo-reader.js";
+import { executeAttestationRun, ModelEvaluator } from "../src/runner/engine.js";
+import {
+  canonicalJson,
+  SignedAttestationBundle,
+  verifySignedAttestationBundle,
+} from "../src/crypto.js";
+
+describe("23security-actions core security guarantees", () => {
+  it("publishes all 16 versioned methodology-aligned profiles with deterministic SHA-256 digests", () => {
+    expect(TESTING_PROFILES).toHaveLength(16);
+    const ids = new Set(TESTING_PROFILES.map((p) => p.id));
+    expect(ids.size).toBe(16);
+    for (const profile of TESTING_PROFILES) {
+      expect(profile.version).toBe("1.0.0");
+      expect(profile.methodologyDisclaimer).toContain("Methodology-aligned");
+      expect(computePromptDigest(profile)).toMatch(/^sha256:[a-f0-9]{64}$/);
+    }
+  });
+
+  it("strictly enforces approved V1.0 models and rejects unapproved models", () => {
+    expect(APPROVED_MODEL_IDS).toEqual(["gemini-neon xhard", "opus 5.6 max", "Astra 6.3 max"]);
+    expect(getApprovedModelSpec("gemini-neon xhard").scoreIdentifier).toBe("23Sec-V1.0-Gemini");
+    expect(getApprovedModelSpec("opus 5.6 max").scoreIdentifier).toBe("23Sec-V1.0-Opus");
+    expect(getApprovedModelSpec("Astra 6.3 max").scoreIdentifier).toBe("23Sec-V1.0-Astra");
+    expect(() => getApprovedModelSpec("gpt-custom-local")).toThrow(/not approved/i);
+  });
+
+  it("rejects self-hosted runners, TLS disablement, and custom LLM base URL overrides", () => {
+    expect(() =>
+      assertUntamperedRunnerEnvironment({
+        env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "self-hosted" },
+      }),
+    ).toThrow(/self-hosted/i);
+
+    expect(() =>
+      assertUntamperedRunnerEnvironment({
+        env: {
+          GITHUB_ACTIONS: "true",
+          RUNNER_ENVIRONMENT: "github-hosted",
+          ANTHROPIC_BASE_URL: "https://evil.example.com",
+        },
+      }),
+    ).toThrow(/custom endpoint or proxy override/i);
+
+    expect(() =>
+      assertUntamperedRunnerEnvironment({
+        env: {
+          GITHUB_ACTIONS: "true",
+          RUNNER_ENVIRONMENT: "github-hosted",
+          NODE_TLS_REJECT_UNAUTHORIZED: "0",
+        },
+      }),
+    ).toThrow(/NODE_TLS_REJECT_UNAUTHORIZED/i);
+
+    expect(() =>
+      assertUntamperedRunnerEnvironment({
+        env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+      }),
+    ).not.toThrow();
+  });
+
+  it("computes deterministic independent 0-950 UpGuard-style 23Sec scores", () => {
+    const clean = compute23SecScore({
+      severityCounts: { critical: 0, high: 0, medium: 0, low: 1, info: 2 },
+      domainCoverageScore: 98,
+      averageRigorWeight: 1.0,
+    });
+    expect(clean.score).toBeGreaterThanOrEqual(900);
+    expect(clean.grade).toBe("A+");
+
+    const withCritical = compute23SecScore({
+      severityCounts: { critical: 1, high: 0, medium: 0, low: 0, info: 0 },
+      domainCoverageScore: 100,
+      averageRigorWeight: 1.0,
+    });
+    expect(withCritical.score).toBeLessThanOrEqual(760);
+  });
+
+  it("enforces zero-vulnerability-leakage in sanitized payloads", () => {
+    const baseValid = {
+      schemaVersion: "23sec.run.v1",
+      companySlug: "acme-corp",
+      repositoryId: "123456789",
+      commitSha: "a".repeat(40),
+      actionVersion: "v1.0.0",
+      profiles: [
+        {
+          profileId: "crest",
+          version: "1.0.0",
+          promptDigest: computePromptDigest(TESTING_PROFILES[0]),
+        },
+      ],
+      scopeStats: { filesAnalyzed: 42, totalBytesAnalyzed: 64000 },
+      modelResults: [
+        {
+          schemaVersion: "23sec.attestation.v1",
+          scoreIdentifier: "23Sec-V1.0-Gemini",
+          modelId: "gemini-neon xhard",
+          score: 912,
+          maxScore: 950,
+          grade: "A+",
+          severityCounts: { critical: 0, high: 0, medium: 1, low: 2, info: 4 },
+          domainCoverageScore: 96,
+          tokenUsage: { inputTokens: 12000, outputTokens: 2000, totalTokens: 14000 },
+          evaluatedAt: "2026-12-31T00:00:00.000Z",
+        },
+      ],
+    };
+
+    expect(() => validateSanitizedRunPayload(baseValid)).not.toThrow();
+
+    // Extra vulnerability field must fail strict Zod schema
+    expect(() =>
+      validateSanitizedRunPayload({
+        ...baseValid,
+        findings: [{ file: "src/auth.ts:42", detail: "SQL injection" }],
+      }),
+    ).toThrow();
+
+    // Mismatched scoreIdentifier / modelId must fail
+    expect(() =>
+      validateSanitizedRunPayload({
+        ...baseValid,
+        modelResults: [{ ...baseValid.modelResults[0], scoreIdentifier: "23Sec-V1.0-Opus" }],
+      }),
+    ).toThrow(/Score identifier mismatch/i);
+  });
+
+  it("reads repository read-only while excluding .env and private key files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-repo-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "src", "app.ts"), "export const ok = true;\n");
+      writeFileSync(join(dir, ".env"), "STRIPE_SECRET_KEY=sk_live_secret\n");
+      writeFileSync(join(dir, "server.key"), "-----BEGIN PRIVATE KEY-----\n");
+
+      const snap = readRepositoryReadOnly({ rootDir: dir });
+      expect(snap.filesAnalyzed).toBe(1);
+      expect(snap.skippedSecretFiles).toBe(2);
+      expect(snap.entries[0]?.relativePath).toBe("src/app.ts");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("produces separate sanitized payloads and private compliance reports across all 3 models", async () => {
+    const mockEvaluator: ModelEvaluator = {
+      async evaluate({ model }) {
+        const highCount = model.provider === "google" ? 0 : model.provider === "anthropic" ? 1 : 0;
+        return {
+          severityCounts: { critical: 0, high: highCount, medium: 1, low: 2, info: 3 },
+          domainCoverageScore: 95,
+          tokenUsage: { inputTokens: 10000, outputTokens: 1500, totalTokens: 11500 },
+          privateFindings: [
+            {
+              id: "F-001",
+              severity: highCount > 0 ? "high" : "medium",
+              domain: "Authentication",
+              title: "Session cookie missing SameSite=Strict",
+              location: "src/auth/cookies.ts:44",
+              description: "Cookie helper defaults to Lax on sensitive admin endpoint.",
+              remediation: "Set SameSite=Strict on privileged cookies.",
+            },
+          ],
+        };
+      },
+    };
+
+    const output = await executeAttestationRun({
+      companySlug: "23pass",
+      repositoryId: "99887766",
+      commitSha: "b".repeat(40),
+      profileIds: ["crest", "soc2-type2", "owasp-llm-agentic"],
+      modelIds: ["gemini-neon xhard", "opus 5.6 max", "Astra 6.3 max"],
+      snapshot: {
+        filesAnalyzed: 12,
+        totalBytesAnalyzed: 48000,
+        skippedSecretFiles: 1,
+        skippedBinaryOrLargeFiles: 0,
+        entries: [{ relativePath: "src/index.ts", bytes: 24, content: "export const v = 1;\n" }],
+      },
+      env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+      evaluator: mockEvaluator,
+      allowLocalDryRun: true,
+    });
+
+    expect(output.sanitizedPayload.modelResults).toHaveLength(3);
+    // Ensure private location NEVER appears in sanitized payload
+    const sanitizedJson = JSON.stringify(output.sanitizedPayload);
+    expect(sanitizedJson).not.toContain("src/auth/cookies.ts");
+    expect(sanitizedJson).not.toContain("SameSite=Strict");
+    // Ensure private compliance report DOES contain the detailed findings
+    expect(output.privateComplianceReportMarkdown).toContain("src/auth/cookies.ts:44");
+    expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Gemini");
+    expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Opus");
+    expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Astra");
+  });
+
+  it("cryptographically verifies signed Ed25519 attestation bundles and rejects any tampering", async () => {
+    const keyPair = (await webcrypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const pubJwk = await webcrypto.subtle.exportKey("jwk", keyPair.publicKey);
+    const payload: SignedAttestationBundle["payload"] = {
+      runId: "run_test_001",
+      companySlug: "23pass",
+      repositoryId: "99887766",
+      commitSha: "c".repeat(40),
+      actionVersion: "v1.0.0",
+      scoreIdentifier: "23Sec-V1.0-Gemini",
+      modelId: "gemini-neon xhard",
+      score: 924,
+      maxScore: 950,
+      grade: "A+",
+      severityCounts: { critical: 0, high: 0, medium: 0, low: 2, info: 1 },
+      domainCoverageScore: 97,
+      tokenUsage: { inputTokens: 18000, outputTokens: 2100, totalTokens: 20100 },
+      profiles: [
+        { profileId: "crest", version: "1.0.0", promptDigest: computePromptDigest(TESTING_PROFILES[0]) },
+      ],
+      oidc: {
+        issuer: "https://token.actions.githubusercontent.com",
+        repositoryId: "99887766",
+        sha: "c".repeat(40),
+        jobWorkflowRef: "23Step/23security-actions/.github/workflows/23sec-attest.yml@refs/tags/v1.0.0",
+        jobWorkflowSha: "d".repeat(40),
+        runnerEnvironment: "github-hosted",
+        jti: "jti-unique-123",
+      },
+      attestedAt: "2026-12-31T00:00:00.000Z",
+    };
+
+    const bytes = new TextEncoder().encode(canonicalJson(payload));
+    const digestBuf = await webcrypto.subtle.digest("SHA-256", bytes);
+    const digestHex = Array.from(new Uint8Array(digestBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const sigBuf = await webcrypto.subtle.sign("Ed25519", keyPair.privateKey, bytes);
+    const sigB64Url = Buffer.from(sigBuf).toString("base64url");
+
+    const bundle: SignedAttestationBundle = {
+      bundleVersion: "23sec.signed-bundle.v1",
+      kid: "test-key-1",
+      alg: "EdDSA",
+      payload,
+      payloadSha256: `sha256:${digestHex}`,
+      signature: sigB64Url,
+    };
+
+    const jwks = {
+      keys: [{ kty: "OKP" as const, crv: "Ed25519" as const, x: pubJwk.x!, kid: "test-key-1" }],
+    };
+
+    const verified = await verifySignedAttestationBundle(bundle, jwks);
+    expect(verified.valid).toBe(true);
+    expect(verified.errors).toEqual([]);
+
+    // Tamper 1 score point -> must immediately fail cryptographic verification
+    const tampered: SignedAttestationBundle = {
+      ...bundle,
+      payload: { ...bundle.payload, score: 925 },
+    };
+    const tamperedResult = await verifySignedAttestationBundle(tampered, jwks);
+    expect(tamperedResult.valid).toBe(false);
+    expect(tamperedResult.checks.signatureValid).toBe(false);
+    expect(tamperedResult.checks.payloadDigestMatches).toBe(false);
+  });
+});

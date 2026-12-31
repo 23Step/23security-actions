@@ -1,0 +1,85 @@
+name: 23Security Zero-Code-Access Attestation (V1.0)
+
+on:
+  workflow_call:
+    inputs:
+      company_slug:
+        description: "Your 23Security organization slug (e.g. acme-corp)"
+        required: true
+        type: string
+      profiles:
+        description: "Comma-separated methodology-aligned profile IDs (e.g. crest,soc2-type2,owasp-asvs)"
+        required: false
+        default: "crest"
+        type: string
+      models:
+        description: "Comma-separated approved V1.0 models (gemini-neon xhard, opus 5.6 max, Astra 6.3 max)"
+        required: false
+        default: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+        type: string
+    secrets:
+      RUN_AUTHORIZATION_TOKEN:
+        description: "Single-use $100 run authorization token issued by 23Security after payment"
+        required: true
+      GEMINI_API_KEY:
+        description: "Customer BYOK Google Gemini API key (stays exclusively inside this GitHub-hosted runner)"
+        required: false
+      OPUS_API_KEY:
+        description: "Customer BYOK Anthropic Opus API key (stays exclusively inside this GitHub-hosted runner)"
+        required: false
+      ASTRA_API_KEY:
+        description: "Customer BYOK Astra API key (stays exclusively inside this GitHub-hosted runner)"
+        required: false
+
+jobs:
+  attest:
+    name: "23Sec V1.0 Read-Only Multi-Model Attestation"
+    # Anti-Tampering Guarantee: strictly official GitHub-hosted runner (never caller-configurable)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify Official GitHub-Hosted Runner Environment
+        shell: bash
+        run: |
+          if [ "${RUNNER_ENVIRONMENT}" != "github-hosted" ]; then
+            echo "::error::23Security strictly rejects self-hosted runners (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT})."
+            exit 1
+          fi
+
+      - name: Read-Only Repository Checkout (Hooks & Credentials Disabled)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          fetch-depth: 1
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Fetch Pinned 23Security Runner (v1.0.0)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 23Step/23security-actions
+          ref: v1.0.0
+          path: .23security-runner
+          persist-credentials: false
+
+      - name: Build Verified Runner
+        working-directory: .23security-runner
+        run: npm ci --ignore-scripts && npm run build
+
+      - name: Execute Read-Only Multi-Model Attestation & Submit OIDC Bundle
+        env:
+          INPUT_COMPANY_SLUG: ${{ inputs.company_slug }}
+          INPUT_PROFILES: ${{ inputs.profiles }}
+          INPUT_MODELS: ${{ inputs.models }}
+          RUN_AUTHORIZATION_TOKEN: ${{ secrets.RUN_AUTHORIZATION_TOKEN }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
+          ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
+        run: node .23security-runner/dist/runner/cli.js
