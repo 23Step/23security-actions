@@ -13,7 +13,6 @@ async function main(): Promise<void> {
   const companySlug = env.INPUT_COMPANY_SLUG ?? "";
   const repositoryId = env.GITHUB_REPOSITORY_ID ?? env.INPUT_REPOSITORY_ID ?? "";
   const commitSha = env.GITHUB_SHA ?? env.INPUT_COMMIT_SHA ?? "";
-  const runAuthToken = env.RUN_AUTHORIZATION_TOKEN ?? "";
   const platformApiOrigin = "https://api.23security.io"; // Pinned official origin (never overridable)
 
   const profileIds = (env.INPUT_PROFILES ?? "crest")
@@ -50,17 +49,12 @@ async function main(): Promise<void> {
 
   const oidcToken = await fetchGitHubOidcToken(env, platformApiOrigin);
 
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Authorization: `Bearer ${oidcToken}`,
-  };
-  if (runAuthToken.trim().length > 0) {
-    headers["X-23Sec-Run-Token"] = runAuthToken.trim();
-  }
-
   const submitResponse = await fetch(`${platformApiOrigin}/api/v1/attestations/submit`, {
     method: "POST",
-    headers,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${oidcToken}`,
+    },
     body: JSON.stringify({
       sanitizedPayload,
       // Routed directly to the customer's private compliance repo PR; never persisted publicly

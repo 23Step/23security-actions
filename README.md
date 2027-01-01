@@ -29,7 +29,6 @@ jobs:
       profiles: crest,soc2-type2,owasp-asvs
       models: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
     secrets:
-      RUN_AUTHORIZATION_TOKEN: ${{ secrets.SEC23_RUN_TOKEN }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
       ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}

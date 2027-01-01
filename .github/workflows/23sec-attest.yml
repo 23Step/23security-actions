@@ -18,9 +18,6 @@ on:
         default: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
         type: string
     secrets:
-      RUN_AUTHORIZATION_TOKEN:
-        description: "Optional fallback single-use run token for third-party sponsored runs (not required when using Stripe Payment Link OIDC repo-bound credits)"
-        required: false
       GEMINI_API_KEY:
         description: "Customer BYOK Google Gemini API key (stays exclusively inside this GitHub-hosted runner)"
         required: false
@@ -78,7 +75,6 @@ jobs:
           INPUT_COMPANY_SLUG: ${{ inputs.company_slug }}
           INPUT_PROFILES: ${{ inputs.profiles }}
           INPUT_MODELS: ${{ inputs.models }}
-          RUN_AUTHORIZATION_TOKEN: ${{ secrets.RUN_AUTHORIZATION_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
           ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
