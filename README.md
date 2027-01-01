@@ -35,10 +35,12 @@ jobs:
       ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
 ```
 
-## Offline Cryptographic Verification (`23sec-verify`)
+## Offline Post-Quantum Cryptographic Verification (`23sec-verify`)
+
+Verifies NIST FIPS 204 `ML-DSA-87` (RFC 9964 `AKP` JWKS) signatures — with legacy Ed25519 verification support (add `--require-pqc` to reject legacy signatures):
 
 ```bash
-npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json
+npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json --require-pqc
 ```
 
 ## Versioned Testing Profiles (`profiles/v1.0.0/`)

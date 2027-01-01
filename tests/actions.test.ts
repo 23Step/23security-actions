@@ -2,6 +2,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { describe, expect, it } from "vitest";
 import {
   APPROVED_MODEL_IDS,
@@ -210,12 +211,11 @@ describe("23security-actions core security guarantees", () => {
     expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Astra");
   });
 
-  it("cryptographically verifies signed Ed25519 attestation bundles and rejects any tampering", async () => {
-    const keyPair = (await webcrypto.subtle.generateKey({ name: "Ed25519" }, true, [
-      "sign",
-      "verify",
-    ])) as CryptoKeyPair;
-    const pubJwk = await webcrypto.subtle.exportKey("jwk", keyPair.publicKey);
+  it("cryptographically verifies post-quantum ML-DSA-87 attestation bundles and rejects any tampering", async () => {
+    const seed = new Uint8Array(ml_dsa87.lengths.seed ?? 32);
+    webcrypto.getRandomValues(seed);
+    const { publicKey, secretKey } = ml_dsa87.keygen(seed);
+
     const payload: SignedAttestationBundle["payload"] = {
       runId: "run_test_001",
       companySlug: "23pass",
@@ -242,6 +242,86 @@ describe("23security-actions core security guarantees", () => {
         runnerEnvironment: "github-hosted",
         jti: "jti-unique-123",
       },
+      attestedAt: "2027-01-01T00:00:00.000Z",
+    };
+
+    const bytes = new TextEncoder().encode(canonicalJson(payload));
+    const digestBuf = await webcrypto.subtle.digest("SHA-256", bytes);
+    const digestHex = Array.from(new Uint8Array(digestBuf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+    const sigBytes = ml_dsa87.sign(bytes, secretKey);
+
+    const bundle: SignedAttestationBundle = {
+      bundleVersion: "23sec.signed-bundle.v1",
+      kid: "23sec-mldsa87-2027-v1",
+      alg: "ML-DSA-87",
+      payload,
+      payloadSha256: `sha256:${digestHex}`,
+      signature: Buffer.from(sigBytes).toString("base64url"),
+    };
+
+    const jwks = {
+      keys: [
+        {
+          kty: "AKP" as const,
+          alg: "ML-DSA-87" as const,
+          pub: Buffer.from(publicKey).toString("base64url"),
+          kid: "23sec-mldsa87-2027-v1",
+          use: "sig" as const,
+        },
+      ],
+    };
+
+    const verified = await verifySignedAttestationBundle(bundle, jwks, { requirePqc: true });
+    expect(verified.valid).toBe(true);
+    expect(verified.isPostQuantum).toBe(true);
+    expect(verified.algorithm).toBe("ML-DSA-87");
+    expect(verified.errors).toEqual([]);
+
+    // Tamper 1 score point -> must immediately fail cryptographic verification
+    const tampered: SignedAttestationBundle = {
+      ...bundle,
+      payload: { ...bundle.payload, score: 925 },
+    };
+    const tamperedResult = await verifySignedAttestationBundle(tampered, jwks, { requirePqc: true });
+    expect(tamperedResult.valid).toBe(false);
+    expect(tamperedResult.checks.signatureValid).toBe(false);
+    expect(tamperedResult.checks.payloadDigestMatches).toBe(false);
+  });
+
+  it("verifies legacy Ed25519 bundles with a deprecation warning and rejects them under requirePqc", async () => {
+    const keyPair = (await webcrypto.subtle.generateKey({ name: "Ed25519" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+    const pubJwk = await webcrypto.subtle.exportKey("jwk", keyPair.publicKey);
+    const payload: SignedAttestationBundle["payload"] = {
+      runId: "run_legacy_001",
+      companySlug: "23pass",
+      repositoryId: "99887766",
+      commitSha: "c".repeat(40),
+      actionVersion: "v1.0.0",
+      scoreIdentifier: "23Sec-V1.0-Gemini",
+      modelId: "gemini-neon xhard",
+      score: 910,
+      maxScore: 950,
+      grade: "A+",
+      severityCounts: { critical: 0, high: 0, medium: 0, low: 2, info: 1 },
+      domainCoverageScore: 97,
+      tokenUsage: { inputTokens: 18000, outputTokens: 2100, totalTokens: 20100 },
+      profiles: [
+        { profileId: "crest", version: "1.0.0", promptDigest: computePromptDigest(TESTING_PROFILES[0]) },
+      ],
+      oidc: {
+        issuer: "https://token.actions.githubusercontent.com",
+        repositoryId: "99887766",
+        sha: "c".repeat(40),
+        jobWorkflowRef: "23Step/23security-actions/.github/workflows/23sec-attest.yml@refs/tags/v1.0.0",
+        jobWorkflowSha: "d".repeat(40),
+        runnerEnvironment: "github-hosted",
+        jti: "jti-legacy-123",
+      },
       attestedAt: "2026-12-31T00:00:00.000Z",
     };
 
@@ -251,33 +331,27 @@ describe("23security-actions core security guarantees", () => {
       .map((b) => b.toString(16).padStart(2, "0"))
       .join("");
     const sigBuf = await webcrypto.subtle.sign("Ed25519", keyPair.privateKey, bytes);
-    const sigB64Url = Buffer.from(sigBuf).toString("base64url");
 
     const bundle: SignedAttestationBundle = {
       bundleVersion: "23sec.signed-bundle.v1",
-      kid: "test-key-1",
+      kid: "23sec-ed25519-2026-v1",
       alg: "EdDSA",
       payload,
       payloadSha256: `sha256:${digestHex}`,
-      signature: sigB64Url,
+      signature: Buffer.from(sigBuf).toString("base64url"),
     };
 
     const jwks = {
-      keys: [{ kty: "OKP" as const, crv: "Ed25519" as const, x: pubJwk.x!, kid: "test-key-1" }],
+      keys: [{ kty: "OKP" as const, crv: "Ed25519" as const, x: pubJwk.x!, kid: "23sec-ed25519-2026-v1" }],
     };
 
-    const verified = await verifySignedAttestationBundle(bundle, jwks);
-    expect(verified.valid).toBe(true);
-    expect(verified.errors).toEqual([]);
+    const legacyOk = await verifySignedAttestationBundle(bundle, jwks);
+    expect(legacyOk.valid).toBe(true);
+    expect(legacyOk.isPostQuantum).toBe(false);
+    expect(legacyOk.legacyWarning).toContain("deprecated");
 
-    // Tamper 1 score point -> must immediately fail cryptographic verification
-    const tampered: SignedAttestationBundle = {
-      ...bundle,
-      payload: { ...bundle.payload, score: 925 },
-    };
-    const tamperedResult = await verifySignedAttestationBundle(tampered, jwks);
-    expect(tamperedResult.valid).toBe(false);
-    expect(tamperedResult.checks.signatureValid).toBe(false);
-    expect(tamperedResult.checks.payloadDigestMatches).toBe(false);
+    const strictPqc = await verifySignedAttestationBundle(bundle, jwks, { requirePqc: true });
+    expect(strictPqc.valid).toBe(false);
+    expect(strictPqc.errors.join(" ")).toContain("--require-pqc");
   });
 });

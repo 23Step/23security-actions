@@ -1,6 +1,8 @@
 import { webcrypto } from "node:crypto";
+import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 
 const subtle = globalThis.crypto?.subtle ?? webcrypto.subtle;
+const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
 
 /**
  * Deterministic canonical JSON serialization (recursively sorted object keys).
@@ -18,6 +20,20 @@ export function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(",")}}`;
 }
 
+/**
+ * NIST FIPS 204 ML-DSA-87 Public JWK encoded per RFC 9964 (`kty: "AKP"`).
+ */
+export interface MlDsa87PublicJwk {
+  kty: "AKP";
+  alg: "ML-DSA-87";
+  pub: string;
+  kid: string;
+  use?: "sig";
+}
+
+/**
+ * Legacy Ed25519 Public JWK — retained solely for offline verification of historical bundles.
+ */
 export interface Ed25519PublicJwk {
   kty: "OKP";
   crv: "Ed25519";
@@ -27,14 +43,17 @@ export interface Ed25519PublicJwk {
   alg?: "EdDSA";
 }
 
+export type SigningPublicJwk = MlDsa87PublicJwk | Ed25519PublicJwk;
+export type BundleSigningAlg = "ML-DSA-87" | "EdDSA";
+
 export interface JwksDocument {
-  keys: Ed25519PublicJwk[];
+  keys: SigningPublicJwk[];
 }
 
 export interface SignedAttestationBundle {
   bundleVersion: "23sec.signed-bundle.v1";
   kid: string;
-  alg: "EdDSA";
+  alg: BundleSigningAlg;
   payload: {
     runId: string;
     companySlug: string;
@@ -76,11 +95,20 @@ export interface SignedAttestationBundle {
     attestedAt: string;
   };
   payloadSha256: string;
-  signature: string; // base64url Ed25519 signature over UTF-8 canonicalJson(payload)
+  signature: string; // base64url ML-DSA-87 (or legacy Ed25519) signature over UTF-8 canonicalJson(payload)
+}
+
+export interface VerifyOptions {
+  allowedWorkflowPrefix?: string;
+  /** When true, rejects legacy Ed25519 (EdDSA) bundles and enforces NIST FIPS 204 ML-DSA-87. */
+  requirePqc?: boolean;
 }
 
 export interface VerificationResult {
   valid: boolean;
+  algorithm: BundleSigningAlg | string;
+  isPostQuantum: boolean;
+  legacyWarning?: string;
   checks: {
     keyFound: boolean;
     payloadDigestMatches: boolean;
@@ -93,6 +121,9 @@ export interface VerificationResult {
 }
 
 function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
+  if (typeof input !== "string" || input.length === 0 || input.length % 4 === 1 || !BASE64URL_RE.test(input)) {
+    throw new Error("Invalid base64url encoding");
+  }
   const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
   const bin = atob(padded);
   const out = new Uint8Array(new ArrayBuffer(bin.length));
@@ -114,16 +145,43 @@ const MODEL_SCORE_MAP: Record<string, string> = {
   "Astra 6.3 max": "23Sec-V1.0-Astra",
 };
 
+const DEFAULT_ALLOWED_WORKFLOW_PREFIX =
+  "23Step/23security-actions/.github/workflows/23sec-attest.yml@";
+
 export async function verifySignedAttestationBundle(
   bundle: SignedAttestationBundle,
   jwks: JwksDocument,
-  allowedWorkflowPrefix = "23Step/23security-actions/.github/workflows/23sec-attest.yml@",
+  optionsOrPrefix: string | VerifyOptions = DEFAULT_ALLOWED_WORKFLOW_PREFIX,
 ): Promise<VerificationResult> {
+  const allowedWorkflowPrefix =
+    typeof optionsOrPrefix === "string"
+      ? optionsOrPrefix
+      : (optionsOrPrefix.allowedWorkflowPrefix ?? DEFAULT_ALLOWED_WORKFLOW_PREFIX);
+  const requirePqc = typeof optionsOrPrefix === "object" ? Boolean(optionsOrPrefix.requirePqc) : false;
+
   const errors: string[] = [];
-  const key = jwks.keys.find((k) => k.kid === bundle.kid && k.kty === "OKP" && k.crv === "Ed25519");
+  const alg = bundle.alg;
+  const isPostQuantum = alg === "ML-DSA-87";
+  let legacyWarning: string | undefined;
+
+  let key: SigningPublicJwk | undefined;
+  if (alg === "ML-DSA-87") {
+    key = jwks.keys.find(
+      (k): k is MlDsa87PublicJwk => k.kid === bundle.kid && k.kty === "AKP" && k.alg === "ML-DSA-87",
+    );
+  } else if (alg === "EdDSA") {
+    key = jwks.keys.find(
+      (k): k is Ed25519PublicJwk => k.kid === bundle.kid && k.kty === "OKP" && k.crv === "Ed25519",
+    );
+    legacyWarning =
+      "Legacy Ed25519 (EdDSA) attestation — NIST/NSA deprecated Ed25519 on Dec 30, 2026 (disallowed for new signatures after Dec 31, 2027).";
+  } else {
+    errors.push(`Unsupported signature algorithm "${String(alg)}". Expected ML-DSA-87 (NIST FIPS 204).`);
+  }
+
   const keyFound = Boolean(key);
-  if (!keyFound) {
-    errors.push(`Signing key "${bundle.kid}" not found in JWKS.`);
+  if (!keyFound && (alg === "ML-DSA-87" || alg === "EdDSA")) {
+    errors.push(`Signing key "${bundle.kid}" (${alg}) not found in JWKS.`);
   }
 
   const canonical = canonicalJson(bundle.payload);
@@ -136,19 +194,35 @@ export async function verifySignedAttestationBundle(
   }
 
   let signatureValid = false;
-  if (key) {
+  if (alg === "EdDSA" && requirePqc) {
+    errors.push("Legacy Ed25519 signature rejected because strict post-quantum mode (--require-pqc) is enabled.");
+  } else if (key) {
     try {
-      const cryptoKey = await subtle.importKey(
-        "jwk",
-        { kty: "OKP", crv: "Ed25519", x: key.x, ext: true },
-        { name: "Ed25519" },
-        false,
-        ["verify"],
-      );
       const sigBytes = base64UrlToBytes(bundle.signature);
-      signatureValid = await subtle.verify("Ed25519", cryptoKey, sigBytes, payloadBytes);
-      if (!signatureValid) {
-        errors.push("Ed25519 cryptographic signature verification failed.");
+      if (key.kty === "AKP" && alg === "ML-DSA-87") {
+        const pubBytes = base64UrlToBytes(key.pub);
+        if (pubBytes.length !== ml_dsa87.lengths.publicKey) {
+          errors.push(`Invalid ML-DSA-87 public key length (${pubBytes.length} bytes).`);
+        } else if (sigBytes.length !== ml_dsa87.lengths.signature) {
+          errors.push(`Invalid ML-DSA-87 signature length (${sigBytes.length} bytes).`);
+        } else {
+          signatureValid = ml_dsa87.verify(sigBytes, payloadBytes, pubBytes);
+          if (!signatureValid) {
+            errors.push("Post-quantum ML-DSA-87 cryptographic signature verification failed.");
+          }
+        }
+      } else if (key.kty === "OKP" && alg === "EdDSA") {
+        const cryptoKey = await subtle.importKey(
+          "jwk",
+          { kty: "OKP", crv: "Ed25519", x: key.x, ext: true },
+          { name: "Ed25519" },
+          false,
+          ["verify"],
+        );
+        signatureValid = await subtle.verify("Ed25519", cryptoKey, sigBytes, payloadBytes);
+        if (!signatureValid) {
+          errors.push("Legacy Ed25519 cryptographic signature verification failed.");
+        }
       }
     } catch (err) {
       errors.push(`Signature verification error: ${err instanceof Error ? err.message : String(err)}`);
@@ -178,10 +252,14 @@ export async function verifySignedAttestationBundle(
     signatureValid &&
     githubHostedRunner &&
     pinnedOfficialWorkflow &&
-    approvedModelBinding;
+    approvedModelBinding &&
+    !(alg === "EdDSA" && requirePqc);
 
   return {
     valid,
+    algorithm: alg,
+    isPostQuantum,
+    ...(legacyWarning ? { legacyWarning } : {}),
     checks: {
       keyFound,
       payloadDigestMatches,
