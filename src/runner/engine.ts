@@ -165,7 +165,7 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
         },
         body: JSON.stringify({
           model: model.providerModelId,
-          max_tokens: 32768,
+          max_tokens: 128000,
           stream: true,
           system: systemPrompt,
           output_config: outputConfig,
@@ -358,8 +358,15 @@ async function readAnthropicEventStream(response: Response): Promise<StreamedAnt
 
   const text = textChunks.join("").trim();
   if (!text) {
+    const details = [
+      stopReason ? `stop_reason=${stopReason}` : "",
+      inputTokens !== undefined ? `input_tokens=${inputTokens}` : "",
+      outputTokens !== undefined ? `output_tokens=${outputTokens}` : "",
+    ]
+      .filter(Boolean)
+      .join(", ");
     throw new Error(
-      `Unable to extract structured JSON response from provider "anthropic" stream${stopReason ? ` (stop_reason=${stopReason})` : ""}.`,
+      `Unable to extract structured JSON response from provider "anthropic" stream${details ? ` (${details})` : ""}.`,
     );
   }
 

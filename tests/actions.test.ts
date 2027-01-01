@@ -423,6 +423,7 @@ describe("23security-actions core security guarantees", () => {
       expect(req.headers["anthropic-version"]).toBe("2026-10-21");
       expect(req.headers["x-api-key"]).toBe("sk-ant-test-key");
       expect(req.body.model).toBe("claude-opus-5-6");
+      expect(req.body.max_tokens).toBe(128000);
       expect(req.body.stream).toBe(true);
       expect(req.body.temperature).toBeUndefined();
       const outputConfig = req.body.output_config as { effort?: string; format?: { type?: string; schema?: unknown } };
