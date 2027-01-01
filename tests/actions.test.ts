@@ -11,7 +11,7 @@ import {
 } from "../src/models.js";
 import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
 import { compute23SecScore } from "../src/scoring.js";
-import { validateSanitizedRunPayload } from "../src/sanitizer.js";
+import { readOptionalCompanyProfile, validateSanitizedRunPayload } from "../src/sanitizer.js";
 import { readRepositoryReadOnly } from "../src/repo-reader.js";
 import {
   executeAttestationRun,
@@ -239,11 +239,57 @@ describe("23security-actions core security guarantees", () => {
     const sanitizedJson = JSON.stringify(output.sanitizedPayload);
     expect(sanitizedJson).not.toContain("src/auth/cookies.ts");
     expect(sanitizedJson).not.toContain("SameSite=Strict");
-    // Ensure private compliance report DOES contain the detailed findings
+    // Ensure private compliance report & SARIF DO contain the detailed findings locally
     expect(output.privateComplianceReportMarkdown).toContain("src/auth/cookies.ts:44");
     expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Gemini");
     expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Opus");
     expect(output.privateComplianceReportMarkdown).toContain("23Sec-V1.0-Astra");
+
+    const sarif = JSON.parse(output.privateComplianceReportSarif) as {
+      version: string;
+      runs: Array<{ results: Array<{ ruleId: string; locations: Array<{ physicalLocation: { artifactLocation: { uri: string }; region?: { startLine?: number } } }> }> }>;
+    };
+    expect(sarif.version).toBe("2.1.0");
+    expect(sarif.runs).toHaveLength(3);
+    expect(sarif.runs[0]?.results[0]?.ruleId).toBe("F-001");
+    expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.artifactLocation.uri).toBe("src/auth/cookies.ts");
+    expect(sarif.runs[0]?.results[0]?.locations[0]?.physicalLocation.region?.startLine).toBe(44);
+  });
+
+  it("validates optional .23security.json branding profile and rejects scores or leaky fields", () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-prof-"));
+    try {
+      expect(readOptionalCompanyProfile(dir)).toBeUndefined();
+
+      writeFileSync(
+        join(dir, ".23security.json"),
+        JSON.stringify({
+          name: "Acme Cloud",
+          tagline: "Zero-trust enterprise API platform",
+          website: "https://acme.example.com",
+          securityContactEmail: "security@acme.example.com",
+          trustCenterLinks: [{ label: "Trust", url: "https://trust.acme.example.com" }],
+        }),
+      );
+      const valid = readOptionalCompanyProfile(dir);
+      expect(valid?.name).toBe("Acme Cloud");
+      expect(valid?.trustCenterLinks).toHaveLength(1);
+
+      // Must reject unknown score fields or http:// links
+      writeFileSync(
+        join(dir, ".23security.json"),
+        JSON.stringify({ name: "Acme Cloud", score: 950 }),
+      );
+      expect(() => readOptionalCompanyProfile(dir)).toThrow();
+
+      writeFileSync(
+        join(dir, ".23security.json"),
+        JSON.stringify({ website: "http://insecure.example.com" }),
+      );
+      expect(() => readOptionalCompanyProfile(dir)).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("cryptographically verifies post-quantum ML-DSA-87 attestation bundles and rejects any tampering", async () => {

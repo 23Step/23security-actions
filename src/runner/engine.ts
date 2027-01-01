@@ -467,8 +467,10 @@ export interface RunAttestationOptions {
 export interface DualChannelRunOutput {
   /** Strictly sanitized payload (zero code, zero file paths, zero vulnerability details). */
   sanitizedPayload: SanitizedRunPayload;
-  /** Detailed report routed EXCLUSIVELY to the customer's private compliance repository PR. */
+  /** Detailed Markdown report kept EXCLUSIVELY inside the customer's GitHub Actions Artifact — NEVER transmitted to 23Security. */
   privateComplianceReportMarkdown: string;
+  /** SARIF 2.1.0 findings report kept EXCLUSIVELY inside the customer's GitHub Actions Artifact — NEVER transmitted to 23Security. */
+  privateComplianceReportSarif: string;
 }
 
 export async function executeAttestationRun(options: RunAttestationOptions): Promise<DualChannelRunOutput> {
@@ -495,6 +497,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const modelSpecs = options.modelIds.map((id) => getApprovedModelSpec(id));
   const sanitizedResults: SanitizedModelAttestation[] = [];
   const privateSections: string[] = [];
+  const sarifRuns: Array<Record<string, unknown>> = [];
 
   // Execute each approved model strictly independently
   for (const spec of modelSpecs) {
@@ -526,6 +529,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     });
 
     privateSections.push(renderPrivateModelSection(spec, computed.score, computed.grade, rawEval));
+    sarifRuns.push(buildSarifRunForModel(spec, rawEval));
   }
 
   const sanitizedPayload = validateSanitizedRunPayload({
@@ -545,9 +549,9 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const privateComplianceReportMarkdown = [
     `# 23Security Private Compliance Report — ${options.companySlug}`,
     "",
-    "> **CONFIDENTIAL — PRIVATE COMPLIANCE REPOSITORY ONLY.**",
-    "> Detailed findings below are NEVER published to `23Security.io` or the public Leaderboard.",
-    "> Merging this Pull Request publishes ONLY the sanitized cryptographic 23Sec scores and severity tallies.",
+    "> **CONFIDENTIAL — CUSTOMER GITHUB ACTIONS ARTIFACT ONLY.**",
+    "> Detailed findings below NEVER leave your GitHub-hosted runner and are NEVER sent to `api.23security.io` or `23Security.io`.",
+    "> Approving publication in your 23Security Portal or GitHub Environment publishes ONLY the sanitized post-quantum ML-DSA-87 signed 23Sec scores and severity tallies.",
     "",
     `- **Repository ID:** \`${options.repositoryId}\``,
     `- **Commit SHA:** \`${options.commitSha}\``,
@@ -567,9 +571,74 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     ...privateSections,
   ].join("\n");
 
+  const privateComplianceReportSarif = `${JSON.stringify(
+    {
+      $schema: "https://json.schemastore.org/sarif-2.1.0.json",
+      version: "2.1.0",
+      runs: sarifRuns,
+    },
+    null,
+    2,
+  )}\n`;
+
   return {
     sanitizedPayload,
     privateComplianceReportMarkdown,
+    privateComplianceReportSarif,
+  };
+}
+
+function severityToSarifLevel(severity: PrivateFinding["severity"]): "error" | "warning" | "note" {
+  if (severity === "critical" || severity === "high") return "error";
+  if (severity === "medium") return "warning";
+  return "note";
+}
+
+function parseFindingLocation(location: string): { uri: string; startLine?: number } {
+  const match = /^([^:]+):(\d+)/.exec(location.trim());
+  if (match) {
+    const line = Number.parseInt(match[2]!, 10);
+    return {
+      uri: match[1]!.replace(/^\/+/, ""),
+      ...(Number.isFinite(line) && line >= 1 ? { startLine: line } : {}),
+    };
+  }
+  return { uri: location.trim().replace(/^\/+/, "") || "repository" };
+}
+
+function buildSarifRunForModel(spec: ApprovedModelSpec, raw: ModelRawEvaluation): Record<string, unknown> {
+  return {
+    tool: {
+      driver: {
+        name: `23Security (${spec.scoreIdentifier})`,
+        version: ACTION_VERSION,
+        informationUri: "https://23security.io/profiles",
+        rules: raw.privateFindings.map((f) => ({
+          id: f.id,
+          name: f.domain.replace(/[^A-Za-z0-9]/g, "") || f.id,
+          shortDescription: { text: f.title },
+          fullDescription: { text: f.description },
+          help: { text: f.remediation },
+          properties: { severity: f.severity, domain: f.domain, modelId: spec.modelId },
+        })),
+      },
+    },
+    results: raw.privateFindings.map((f) => {
+      const loc = parseFindingLocation(f.location);
+      return {
+        ruleId: f.id,
+        level: severityToSarifLevel(f.severity),
+        message: { text: `${f.title} — ${f.description}\n\nRemediation: ${f.remediation}` },
+        locations: [
+          {
+            physicalLocation: {
+              artifactLocation: { uri: loc.uri },
+              ...(loc.startLine ? { region: { startLine: loc.startLine } } : {}),
+            },
+          },
+        ],
+      };
+    }),
   };
 }
 

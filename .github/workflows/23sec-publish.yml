@@ -1,0 +1,59 @@
+name: 23Security Native GitHub Environment Publish Gate (V1.0)
+
+on:
+  workflow_call:
+    inputs:
+      run_id:
+        description: "The pending 23Security attestation run ID returned by 23sec-attest.yml"
+        required: true
+        type: string
+      action:
+        description: "Approval decision: publish (default) or reject"
+        required: false
+        default: "publish"
+        type: string
+      environment_name:
+        description: "Optional GitHub Environment name with required reviewers in your repository"
+        required: false
+        default: "23security-publish"
+        type: string
+
+jobs:
+  approve_and_publish:
+    name: "23Sec V1.0 Publish Approved Sanitized Attestation"
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment_name }}
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Verify Official GitHub-Hosted Runner Environment
+        shell: bash
+        run: |
+          if [ "${RUNNER_ENVIRONMENT}" != "github-hosted" ]; then
+            echo "::error::23Security strictly rejects self-hosted runners (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT})."
+            exit 1
+          fi
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+
+      - name: Fetch Pinned 23Security Runner (v1.0.0)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: 23Step/23security-actions
+          ref: v1.0.0
+          path: .23security-runner
+          persist-credentials: false
+
+      - name: Build Verified Runner
+        working-directory: .23security-runner
+        run: npm ci --ignore-scripts && npm run build
+
+      - name: Submit OIDC-Signed Publication Decision
+        env:
+          INPUT_RUN_ID: ${{ inputs.run_id }}
+          INPUT_ACTION: ${{ inputs.action }}
+        run: node .23security-runner/dist/runner/publish-cli.js

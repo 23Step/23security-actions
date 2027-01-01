@@ -1,6 +1,61 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { z } from "zod";
 import { APPROVED_MODEL_IDS, getApprovedModelSpec } from "./models.js";
 import { SeverityCountsSchema } from "./scoring.js";
+
+const SafeHttpsUrl = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith("https://"), { message: "Only https:// URLs are permitted." });
+
+/**
+ * Strict schema for optional `.23security.json` inside a customer's own repository.
+ * Allows GitOps management of non-attested Trust Page branding (name, description,
+ * links, security contact) via GitHub OIDC — strictly forbids scores or findings.
+ */
+export const CompanyBrandingProfileSchema = z
+  .object({
+    name: z.string().min(2).max(120).optional(),
+    tagline: z.string().min(4).max(180).optional(),
+    description: z.string().min(10).max(2000).optional(),
+    industry: z.string().min(2).max(80).optional(),
+    headquarters: z.string().min(2).max(100).optional(),
+    website: SafeHttpsUrl.optional(),
+    securityContactEmail: z.string().email().optional(),
+    securityPolicyUrl: SafeHttpsUrl.optional(),
+    githubOrgUrl: SafeHttpsUrl.optional(),
+    trustCenterLinks: z
+      .array(
+        z
+          .object({
+            label: z.string().min(2).max(60),
+            url: SafeHttpsUrl,
+          })
+          .strict(),
+      )
+      .max(8)
+      .optional(),
+  })
+  .strict();
+
+export type CompanyBrandingProfile = z.infer<typeof CompanyBrandingProfileSchema>;
+
+export function readOptionalCompanyProfile(rootDir: string): CompanyBrandingProfile | undefined {
+  const profilePath = join(rootDir, ".23security.json");
+  if (!existsSync(profilePath)) {
+    return undefined;
+  }
+  const raw = JSON.parse(readFileSync(profilePath, "utf8")) as unknown;
+  const parsed = CompanyBrandingProfileSchema.parse(raw);
+  const serialized = JSON.stringify(parsed);
+  for (const pattern of FORBIDDEN_PATTERNS) {
+    if (pattern.regex.test(serialized)) {
+      throw new Error(`Zero-leakage policy violation in .23security.json: detected ${pattern.name}.`);
+    }
+  }
+  return parsed;
+}
 
 export const ProfileRunRefSchema = z.object({
   profileId: z.string().regex(/^[a-z0-9-]+$/),
