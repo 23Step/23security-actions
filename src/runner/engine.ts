@@ -627,4 +627,111 @@ export async function fetchGitHubOidcToken(
   return data.value;
 }
 
+export interface PreflightCheckResult {
+  status: number;
+  ready: boolean;
+  githubRepository?: string;
+  companySlug?: string;
+  remainingCredits: number;
+  companyOnboarded?: boolean;
+  autoTopUpEnabled?: boolean;
+  autoTopUpTriggered?: boolean;
+  subscription?: {
+    cadence: string;
+    status: string;
+    creditsPerCycle: number;
+    currentPeriodEnd?: string | null;
+  } | null;
+  error?: string;
+  checkoutUrl?: string;
+  unsupportedEndpoint?: boolean;
+}
+
+/**
+ * Verifies GitHub OIDC claims, repository binding, and available run credits
+ * against the 23Security platform BEFORE invoking any BYOK LLM APIs.
+ * Prevents burning customer LLM tokens when credits hit 0 or OIDC config is invalid.
+ */
+export async function runPlatformPreflightCheck(options: {
+  platformApiOrigin: string;
+  oidcToken: string;
+  companySlug: string;
+  repositoryId: string;
+  commitSha: string;
+  fetchImpl?: typeof fetch;
+}): Promise<PreflightCheckResult> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  const res = await fetchFn(`${options.platformApiOrigin}/api/v1/attestations/preflight`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${options.oidcToken}`,
+    },
+    body: JSON.stringify({
+      companySlug: options.companySlug,
+      repositoryId: options.repositoryId,
+      commitSha: options.commitSha,
+    }),
+  });
+
+  // Graceful compatibility fallback if an older platform deployment has not yet rolled out /preflight
+  if (res.status === 404 || res.status === 405) {
+    return {
+      status: res.status,
+      ready: true,
+      remainingCredits: 1,
+      unsupportedEndpoint: true,
+    };
+  }
+
+  let body: Record<string, unknown> = {};
+  try {
+    body = (await res.json()) as Record<string, unknown>;
+  } catch {
+    body = {};
+  }
+
+  if (res.status === 200) {
+    return {
+      status: 200,
+      ready: body.ready !== false,
+      githubRepository: typeof body.githubRepository === "string" ? body.githubRepository : undefined,
+      companySlug: typeof body.companySlug === "string" ? body.companySlug : options.companySlug,
+      remainingCredits: typeof body.remainingCredits === "number" ? body.remainingCredits : 0,
+      companyOnboarded: typeof body.companyOnboarded === "boolean" ? body.companyOnboarded : undefined,
+      autoTopUpEnabled: typeof body.autoTopUpEnabled === "boolean" ? body.autoTopUpEnabled : undefined,
+      autoTopUpTriggered: typeof body.autoTopUpTriggered === "boolean" ? body.autoTopUpTriggered : undefined,
+      subscription: (body.subscription as PreflightCheckResult["subscription"]) ?? null,
+    };
+  }
+
+  if (res.status === 402) {
+    return {
+      status: 402,
+      ready: false,
+      githubRepository: typeof body.githubRepository === "string" ? body.githubRepository : undefined,
+      companySlug: typeof body.companySlug === "string" ? body.companySlug : options.companySlug,
+      remainingCredits: 0,
+      companyOnboarded: typeof body.companyOnboarded === "boolean" ? body.companyOnboarded : undefined,
+      autoTopUpEnabled: typeof body.autoTopUpEnabled === "boolean" ? body.autoTopUpEnabled : undefined,
+      autoTopUpTriggered: typeof body.autoTopUpTriggered === "boolean" ? body.autoTopUpTriggered : undefined,
+      subscription: (body.subscription as PreflightCheckResult["subscription"]) ?? null,
+      error:
+        typeof body.error === "string"
+          ? body.error
+          : "No unused 23Security run credits remain for this repository.",
+      checkoutUrl:
+        typeof body.checkoutUrl === "string"
+          ? body.checkoutUrl
+          : "https://buy.stripe.com/9B6bIU2F8aOl4rEazSfjG00",
+    };
+  }
+
+  const errMsg =
+    typeof body.error === "string"
+      ? body.error
+      : `23Security pre-flight check rejected (HTTP ${res.status}).`;
+  throw new Error(`23Security pre-flight rejected (HTTP ${res.status}): ${errMsg}`);
+}
+
 export { APPROVED_MODELS };

@@ -17,6 +17,11 @@ on:
         required: false
         default: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
         type: string
+      skip_if_no_credits:
+        description: "Exit 0 cleanly during pre-flight if 0 run credits remain (useful for scheduled cron runs; zero BYOK LLM tokens spent)"
+        required: false
+        default: false
+        type: boolean
     secrets:
       GEMINI_API_KEY:
         description: "Customer BYOK Google Gemini API key (stays exclusively inside this GitHub-hosted runner)"
@@ -75,6 +80,7 @@ jobs:
           INPUT_COMPANY_SLUG: ${{ inputs.company_slug }}
           INPUT_PROFILES: ${{ inputs.profiles }}
           INPUT_MODELS: ${{ inputs.models }}
+          INPUT_SKIP_IF_NO_CREDITS: ${{ inputs.skip_if_no_credits }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
           ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}

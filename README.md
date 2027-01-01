@@ -17,6 +17,11 @@ Open-source, strictly versioned GitHub Actions, methodology-aligned prompt profi
 name: 23Security Attestation
 on:
   workflow_dispatch:
+  # Optional scheduled cadence (UTC, default branch):
+  # schedule:
+  #   - cron: "17 3 * * *"    # Daily   (03:17 UTC)
+  #   - cron: "17 3 * * 1"    # Weekly  (Mondays 03:17 UTC)
+  #   - cron: "17 3 1 * *"    # Monthly (1st of month 03:17 UTC)
 
 jobs:
   attest:
@@ -28,11 +33,16 @@ jobs:
       company_slug: your-company
       profiles: crest,soc2-type2,owasp-asvs
       models: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+      # Optional: exit 0 instead of failing if 0 credits remain (zero LLM tokens are spent either way)
+      skip_if_no_credits: false
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
       ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
 ```
+
+### Pre-Flight Credit & OIDC Check
+Before reading the repository or calling any BYOK LLM provider, the runner calls `POST https://api.23security.io/api/v1/attestations/preflight` with a GitHub OIDC token to verify runner/workflow integrity and confirm unused run credits (triggering configured auto-top-up automatically if enabled). If 0 credits remain, the run aborts cleanly with **zero BYOK LLM tokens spent**. Configure scheduled cadences, skip-if-no-commits guards, and recurring subscriptions at **[23security.io/start](https://23security.io/start)**.
 
 ## Offline Post-Quantum Cryptographic Verification (`23sec-verify`)
 

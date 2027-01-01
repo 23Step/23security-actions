@@ -13,7 +13,12 @@ import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
 import { compute23SecScore } from "../src/scoring.js";
 import { validateSanitizedRunPayload } from "../src/sanitizer.js";
 import { readRepositoryReadOnly } from "../src/repo-reader.js";
-import { executeAttestationRun, ModelEvaluator, OfficialProviderEvaluator } from "../src/runner/engine.js";
+import {
+  executeAttestationRun,
+  ModelEvaluator,
+  OfficialProviderEvaluator,
+  runPlatformPreflightCheck,
+} from "../src/runner/engine.js";
 import {
   canonicalJson,
   SignedAttestationBundle,
@@ -537,5 +542,78 @@ describe("23security-actions core security guarantees", () => {
     } finally {
       errSpy.mockRestore();
     }
+  });
+
+  it("verifies pre-flight credit availability before LLM calls (200 pass, 402 zero-credit abort, 403 OIDC reject, 404 fallback)", async () => {
+    const baseOpts = {
+      platformApiOrigin: "https://api.23security.io",
+      oidcToken: "fake.oidc.jwt",
+      companySlug: "23pass",
+      repositoryId: "99887766",
+      commitSha: "a".repeat(40),
+    };
+
+    // 1. 200 OK with auto-top-up triggered
+    const okResult = await runPlatformPreflightCheck({
+      ...baseOpts,
+      fetchImpl: async (url, init) => {
+        expect(String(url)).toBe("https://api.23security.io/api/v1/attestations/preflight");
+        expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer fake.oidc.jwt");
+        return new Response(
+          JSON.stringify({
+            ready: true,
+            githubRepository: "23step/23pass",
+            companySlug: "23pass",
+            remainingCredits: 2,
+            autoTopUpEnabled: true,
+            autoTopUpTriggered: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      },
+    });
+    expect(okResult.ready).toBe(true);
+    expect(okResult.remainingCredits).toBe(2);
+    expect(okResult.autoTopUpTriggered).toBe(true);
+
+    // 2. 402 Payment Required -> ready: false so CLI aborts before spending any BYOK LLM tokens
+    const zeroResult = await runPlatformPreflightCheck({
+      ...baseOpts,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            ready: false,
+            remainingCredits: 0,
+            githubRepository: "23step/23pass",
+            error: 'No unused run credit found for repository "23step/23pass".',
+            checkoutUrl: "https://buy.stripe.com/9B6bIU2F8aOl4rEazSfjG00",
+          }),
+          { status: 402, headers: { "Content-Type": "application/json" } },
+        ),
+    });
+    expect(zeroResult.status).toBe(402);
+    expect(zeroResult.ready).toBe(false);
+    expect(zeroResult.remainingCredits).toBe(0);
+    expect(zeroResult.error).toContain("No unused run credit");
+
+    // 3. 403 Forbidden (self-hosted or forked workflow) -> throws immediately
+    await expect(
+      runPlatformPreflightCheck({
+        ...baseOpts,
+        fetchImpl: async () =>
+          new Response(JSON.stringify({ ready: false, error: "Self-hosted runners are strictly rejected." }), {
+            status: 403,
+            headers: { "Content-Type": "application/json" },
+          }),
+      }),
+    ).rejects.toThrow(/Self-hosted runners are strictly rejected/);
+
+    // 4. 404 rolling-deploy fallback -> marks unsupportedEndpoint and allows continuing
+    const fallbackResult = await runPlatformPreflightCheck({
+      ...baseOpts,
+      fetchImpl: async () => new Response("Not Found", { status: 404 }),
+    });
+    expect(fallbackResult.ready).toBe(true);
+    expect(fallbackResult.unsupportedEndpoint).toBe(true);
   });
 });
