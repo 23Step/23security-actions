@@ -1,6 +1,6 @@
-# 23security-actions (`23Security.com.au`)
+# 23security-actions (`23Security.io`)
 
-Open-source, strictly versioned GitHub Actions, methodology-aligned prompt profiles, zero-code-access runner, and offline cryptographic CLI verifier for **[23Security](https://23security.com.au)**.
+Open-source, strictly versioned GitHub Actions, methodology-aligned prompt profiles, zero-code-access runner, and offline cryptographic CLI verifier for **[23Security](https://23security.io)**.
 
 ## Core Guarantees
 1. **Zero Code Access:** Everything executes read-only inside the customer's own official GitHub-hosted runner. 23Security never clones, receives, stores, or inspects customer source code or LLM API keys.
@@ -38,7 +38,7 @@ jobs:
 ## Offline Cryptographic Verification (`23sec-verify`)
 
 ```bash
-npx 23sec-verify ./attestation.json --jwks https://api.23security.com.au/.well-known/23sec-jwks.json
+npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json
 ```
 
 ## Versioned Testing Profiles (`profiles/v1.0.0/`)

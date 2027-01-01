@@ -14,7 +14,7 @@ async function main(): Promise<void> {
   const repositoryId = env.GITHUB_REPOSITORY_ID ?? env.INPUT_REPOSITORY_ID ?? "";
   const commitSha = env.GITHUB_SHA ?? env.INPUT_COMMIT_SHA ?? "";
   const runAuthToken = env.RUN_AUTHORIZATION_TOKEN ?? "";
-  const platformApiOrigin = "https://api.23security.com.au"; // Pinned official origin (never overridable)
+  const platformApiOrigin = "https://api.23security.io"; // Pinned official origin (never overridable)
 
   const profileIds = (env.INPUT_PROFILES ?? "crest")
     .split(",")
@@ -86,7 +86,7 @@ async function main(): Promise<void> {
       "| :--- | ---: | :---: |",
       ...result.scores.map((s) => `| \`${s.scoreIdentifier}\` | **${s.score} / 950** | **${s.grade}** |`),
       "",
-      "_Merge the Pull Request in your private 23Security compliance repository to publish these sanitized scores to 23Security.com.au._",
+      "_Merge the Pull Request in your private 23Security compliance repository to publish these sanitized scores to 23Security.io._",
     ];
     writeFileSync(env.GITHUB_STEP_SUMMARY, `${summaryLines.join("\n")}\n`, { flag: "a" });
   }

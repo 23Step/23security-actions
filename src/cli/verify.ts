@@ -20,7 +20,7 @@ async function main(): Promise<void> {
   const jwksSource =
     jwksFlagIdx !== -1 && args[jwksFlagIdx + 1]
       ? args[jwksFlagIdx + 1]
-      : "https://api.23security.com.au/.well-known/23sec-jwks.json";
+      : "https://api.23security.io/.well-known/23sec-jwks.json";
 
   if (!bundleArg || bundleArg === "--help" || bundleArg === "-h") {
     console.log("Usage: 23sec-verify <attestation.json> [--jwks <path-or-url>]");

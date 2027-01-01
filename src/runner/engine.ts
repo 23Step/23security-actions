@@ -288,7 +288,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     `# 23Security Private Compliance Report — ${options.companySlug}`,
     "",
     "> **CONFIDENTIAL — PRIVATE COMPLIANCE REPOSITORY ONLY.**",
-    "> Detailed findings below are NEVER published to `23Security.com.au` or the public Leaderboard.",
+    "> Detailed findings below are NEVER published to `23Security.io` or the public Leaderboard.",
     "> Merging this Pull Request publishes ONLY the sanitized cryptographic 23Sec scores and severity tallies.",
     "",
     `- **Repository ID:** \`${options.repositoryId}\``,
@@ -345,7 +345,7 @@ function renderPrivateModelSection(
 
 export async function fetchGitHubOidcToken(
   env: Record<string, string | undefined>,
-  audience = "https://api.23security.com.au",
+  audience = "https://api.23security.io",
 ): Promise<string> {
   const requestUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL;
   const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;

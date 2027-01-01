@@ -1,7 +1,7 @@
 {
   "name": "23security-actions",
   "version": "1.0.0",
-  "description": "Open-source versioned GitHub Actions, methodology-aligned security prompt profiles, zero-code-access runner, and CLI verifier for 23Security (23Security.com.au)",
+  "description": "Open-source versioned GitHub Actions, methodology-aligned security prompt profiles, zero-code-access runner, and CLI verifier for 23Security (23Security.io)",
   "type": "module",
   "license": "Apache-2.0",
   "engines": {
