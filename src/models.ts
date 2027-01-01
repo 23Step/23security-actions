@@ -39,8 +39,9 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
   },
   "opus 5.6 max": {
     modelId: "opus 5.6 max",
-    providerModelId: "claude-opus-5-6",
-    providerEffort: "max",
+    // Temporary testing override: cheapest Anthropic model (revert to claude-opus-5-6 / max after E2E testing)
+    providerModelId: "claude-haiku-5-5",
+    providerEffort: "low",
     scoreIdentifier: "23Sec-V1.0-Opus",
     provider: "anthropic",
     displayName: "Opus 5.6 Max",
