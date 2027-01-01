@@ -146,8 +146,12 @@ describe("23security-actions core security guarantees", () => {
     try {
       mkdirSync(join(dir, "src"));
       mkdirSync(join(dir, ".23security-runner"));
+      mkdirSync(join(dir, "dist-web"));
       writeFileSync(join(dir, "src", "app.ts"), "export const ok = true;\n");
       writeFileSync(join(dir, ".23security-runner", "internal.ts"), "export const runner = true;\n");
+      writeFileSync(join(dir, "dist-web", "bundle.js"), "console.log('minified');\n");
+      writeFileSync(join(dir, "package-lock.json"), "{}\n");
+      writeFileSync(join(dir, "src", "plugin.generated.ts"), "export const gen = 1;\n");
       writeFileSync(join(dir, ".env"), "STRIPE_SECRET_KEY=sk_live_secret\n");
       writeFileSync(join(dir, "server.key"), "-----BEGIN PRIVATE KEY-----\n");
 
@@ -155,6 +159,30 @@ describe("23security-actions core security guarantees", () => {
       expect(snap.filesAnalyzed).toBe(1);
       expect(snap.skippedSecretFiles).toBe(2);
       expect(snap.entries[0]?.relativePath).toBe("src/app.ts");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("prioritizes production code across monorepo packages via 3-tier round-robin before tests and docs", () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-tiers-"));
+    try {
+      mkdirSync(join(dir, "apps", "api"), { recursive: true });
+      mkdirSync(join(dir, "packages", "crypto"), { recursive: true });
+      mkdirSync(join(dir, "tests"), { recursive: true });
+
+      const pad = "x".repeat(400);
+      writeFileSync(join(dir, "apps", "api", "a-big.test.ts"), pad + pad);
+      writeFileSync(join(dir, "apps", "api", "auth.ts"), pad);
+      writeFileSync(join(dir, "apps", "api", "routes.ts"), pad);
+      writeFileSync(join(dir, "packages", "crypto", "sign.ts"), pad);
+      writeFileSync(join(dir, "tests", "e2e.ts"), pad);
+      writeFileSync(join(dir, "README.md"), pad);
+
+      // Budget fits 2 files (900 bytes): should pick 1 from apps/api + 1 from packages/crypto before tests/docs
+      const snap = readRepositoryReadOnly({ rootDir: dir, maxTotalBytes: 900 });
+      const paths = snap.entries.map((e) => e.relativePath);
+      expect(paths).toEqual(["apps/api/auth.ts", "packages/crypto/sign.ts"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
