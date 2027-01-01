@@ -1,31 +1,49 @@
 # 23security-actions (`23Security.io`)
 
-Open-source, strictly versioned GitHub Actions, methodology-aligned prompt profiles, zero-code-access runner, and offline cryptographic CLI verifier for **[23Security](https://23security.io)**.
+Universal open-source **Proxy-Mode TLS 1.3 zkTLS + Git-Lock** attestation runner, methodology-aligned security prompt profiles, and offline post-quantum CLI verifier for **[23Security](https://23security.io)**.
 
-## Core Guarantees
-1. **Zero Code Access:** Everything executes read-only inside the customer's own official GitHub-hosted runner. 23Security never clones, receives, stores, or inspects customer source code or LLM API keys.
-2. **Zero Vulnerability Leakage:** The sanitized attestation payload is schema-locked and leak-scanned to forbid source code, file paths, exploit details, and raw findings.
-3. **Independent V1.0 Model Scoring:**
+Runs identically across **GitHub Actions** (hosted or self-hosted), **GitLab CI** (GitLab.com & Self-Managed), **Bitbucket Pipelines**, **Azure DevOps**, **Jenkins**, and **self-hosted Git**.
+
+## Core Cryptographic Guarantees
+1. **Zero Code Access (Blind Proxy-Mode TLS 1.3 zkTLS):** Source code and BYOK LLM API keys remain end-to-end encrypted to the official LLM provider (`api.anthropic.com`, `generativelanguage.googleapis.com`, `api.astra.ai`). 23Security's TLSNotary verifier sees only TLS 1.3 ciphertext for code and API keys, while cryptographically verifying the provider X.509 certificate, model, exact verbatim system prompt, scores, and authentic `input_tokens`.
+2. **Zero Vulnerability Leakage:** `privateFindings` are cryptographically redacted from the zkTLS transcript and saved strictly locally to `.23security-artifacts/compliance-report.md` and `23sec-findings.sarif`.
+3. **Deterministic Git-Tree Hash Lock (Phase 1 + Phase 2):**
+   - Reads directly from committed Git object storage (`commitSha` + `treeSha`) — never dirty/untracked working-tree files.
+   - Commits the exact redacted source-code bytes to a TLSNotary `PlaintextHash` (`SHA256(snapshotBytes || blinder)`) bound into the post-quantum `ML-DSA-87` attestation bundle.
+   - Any auditor or enterprise buyer under NDA can verify in **<1 second** with zero LLM cost that the exact committed production branch was audited (`23sec-verify --verify-git`).
+4. **Independent V1.0 Model Scoring:**
    - `23Sec-V1.0-Gemini` (`gemini-neon xhard`)
    - `23Sec-V1.0-Opus` (`opus 5.6 max`)
    - `23Sec-V1.0-Astra` (`Astra 6.3 max`)
-4. **Anti-Tampering:** Rejects self-hosted runners, forked workflows, unapproved models, TLS downgrades, and custom API endpoint/proxy overrides.
 
-## Usage in Your Repository
+## Universal Usage Across Repo Providers
 
+### GitLab CI ([`ci/gitlab/23sec-attest.yml`](ci/gitlab/23sec-attest.yml))
+Zero-secret OIDC on GitLab.com via `id_tokens:` (or set `SEC23_RUN_TOKEN` on GitLab Self-Managed):
 ```yaml
-name: 23Security Attestation
-on:
-  workflow_dispatch:
-  # Optional scheduled cadence (UTC, default branch):
-  # schedule:
-  #   - cron: "17 3 * * *"    # Daily   (03:17 UTC)
-  #   - cron: "17 3 * * 1"    # Weekly  (Mondays 03:17 UTC)
-  #   - cron: "17 3 1 * *"    # Monthly (1st of month 03:17 UTC)
+23security_attest:
+  image: ghcr.io/23step/23sec-runner:v2.0.0
+  variables:
+    SEC23_COMPANY_SLUG: your-company
+    SEC23_PROFILES: "crest,soc2-type2,owasp-asvs"
+    SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+  id_tokens:
+    SEC23_OIDC_TOKEN:
+      aud: https://api.23security.io
+  script:
+    - 23sec-runner attest
+  artifacts:
+    when: always
+    access: developer
+    paths: [.23security-artifacts/]
+```
 
+### GitHub Actions ([`.github/workflows/23sec-attest.yml`](.github/workflows/23sec-attest.yml))
+Uses the exact same unified runner (works on both GitHub-hosted and self-hosted runners):
+```yaml
 jobs:
   attest:
-    uses: 23Step/23security-actions/.github/workflows/23sec-attest.yml@v1.0.0
+    uses: 23Step/23security-actions/.github/workflows/23sec-attest.yml@v2.0.0
     permissions:
       contents: read
       id-token: write
@@ -33,23 +51,30 @@ jobs:
       company_slug: your-company
       profiles: crest,soc2-type2,owasp-asvs
       models: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
-      # Optional: exit 0 instead of failing if 0 credits remain (zero LLM tokens are spent either way)
-      skip_if_no_credits: false
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
       ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
 ```
 
-### Pre-Flight Credit & OIDC Check
-Before reading the repository or calling any BYOK LLM provider, the runner calls `POST https://api.23security.io/api/v1/attestations/preflight` with a GitHub OIDC token to verify runner/workflow integrity and confirm unused run credits (triggering configured auto-top-up automatically if enabled). If 0 credits remain, the run aborts cleanly with **zero BYOK LLM tokens spent**. Configure scheduled cadences, skip-if-no-commits guards, and recurring subscriptions at **[23security.io/start](https://23security.io/start)**.
+### Bitbucket Pipelines & Azure DevOps
+See ready-to-use templates in [`ci/bitbucket/bitbucket-pipelines.yml`](ci/bitbucket/bitbucket-pipelines.yml) and [`ci/azure-devops/23sec-attest.yml`](ci/azure-devops/23sec-attest.yml).
 
-## Offline Post-Quantum Cryptographic Verification (`23sec-verify`)
+## Offline Post-Quantum + Git Auditor Verification (`23sec-verify`)
 
-Verifies NIST FIPS 204 `ML-DSA-87` (RFC 9964 `AKP` JWKS) signatures — with legacy Ed25519 verification support (add `--require-pqc` to reject legacy signatures):
-
+Verify NIST FIPS 204 `ML-DSA-87` signatures + zkTLS provenance:
 ```bash
 npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json --require-pqc
+```
+
+Verify deterministically against a Git checkout (`git merge-base --is-ancestor`, `treeSha`, and `SHA256(snapshot || blinder)`):
+```bash
+npx 23sec-verify ./attestation.json \
+  --jwks https://api.23security.io/.well-known/23sec-jwks.json \
+  --require-pqc \
+  --verify-git ./path/to/repo \
+  --branch main \
+  --opening ./.23security-artifacts/snapshot-opening-23Sec-V1.0-Opus.json
 ```
 
 ## Versioned Testing Profiles (`profiles/v1.0.0/`)

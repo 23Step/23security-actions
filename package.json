@@ -20,6 +20,7 @@
     "profiles:verify": "tsx scripts/verify-profiles.ts"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
     "@noble/post-quantum": "^0.8.2",
     "zod": "^4.6.7"
   },

@@ -14,6 +14,21 @@ import {
 } from "../profiles.js";
 import { RepoSnapshot } from "../repo-reader.js";
 import {
+  type GitRepoSnapshot,
+  type SnapshotCommitmentOpening,
+  formatSnapshotPromptBody,
+} from "../git-snapshot.js";
+import {
+  type ScmProvider,
+  type SignedZkTlsReceipt,
+  type ZkTlsProverInvocationInput,
+  type ZkTlsProverInvocationResult,
+  buildGitLockedAssessmentPrompt,
+  buildSystemPrompt,
+  invokeZkTlsProverBinary,
+  resolveZkTlsProverBinary,
+} from "../zktls.js";
+import {
   SanitizedModelAttestation,
   SanitizedRunPayload,
   validateSanitizedRunPayload,
@@ -44,13 +59,20 @@ export const ModelRawEvaluationSchema = z.object({
 export type PrivateFinding = z.infer<typeof PrivateFindingSchema>;
 export type ModelRawEvaluation = z.infer<typeof ModelRawEvaluationSchema>;
 
+export interface ModelEvaluationResult extends ModelRawEvaluation {
+  zktlsReceipt?: SignedZkTlsReceipt;
+  snapshotOpening?: SnapshotCommitmentOpening;
+}
+
 export interface ModelEvaluator {
   evaluate(params: {
     model: ApprovedModelSpec;
     profiles: readonly TestingProfile[];
-    snapshot: RepoSnapshot;
+    snapshot: RepoSnapshot | GitRepoSnapshot;
     apiKey: string;
-  }): Promise<ModelRawEvaluation>;
+    sessionTicket?: string;
+    verifierWsUrl?: string;
+  }): Promise<ModelEvaluationResult>;
 }
 
 const ANTHROPIC_API_VERSION = "2026-10-21";
@@ -95,6 +117,226 @@ const ANTHROPIC_EVALUATION_JSON_SCHEMA = {
     },
   },
 } as const;
+
+export function buildProviderRequestPayload(params: {
+  model: ApprovedModelSpec;
+  systemPrompt: string;
+  assessmentPrompt: string;
+}): { bodyJson: string; extraHeaders: Array<[string, string]> } {
+  const { model, systemPrompt, assessmentPrompt } = params;
+  if (model.provider === "google") {
+    return {
+      extraHeaders: [],
+      bodyJson: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts: [{ text: assessmentPrompt }] }],
+        generationConfig: { responseMimeType: "application/json", temperature: 0 },
+      }),
+    };
+  }
+  if (model.provider === "anthropic") {
+    const outputConfig: Record<string, unknown> = {
+      format: {
+        type: "json_schema",
+        schema: ANTHROPIC_EVALUATION_JSON_SCHEMA,
+      },
+    };
+    if (model.providerEffort) {
+      outputConfig.effort = model.providerEffort;
+    }
+    return {
+      extraHeaders: [["anthropic-version", ANTHROPIC_API_VERSION]],
+      bodyJson: JSON.stringify({
+        model: model.providerModelId,
+        max_tokens: 128000,
+        stream: true,
+        system: systemPrompt,
+        output_config: outputConfig,
+        messages: [{ role: "user", content: assessmentPrompt }],
+      }),
+    };
+  }
+  return {
+    extraHeaders: [],
+    bodyJson: JSON.stringify({
+      model: model.providerModelId,
+      temperature: 0,
+      instructions: systemPrompt,
+      input: assessmentPrompt,
+    }),
+  };
+}
+
+function parseAnthropicSseText(sseText: string): {
+  text: string;
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
+} {
+  const textChunks: string[] = [];
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let stopReason: string | undefined;
+
+  for (const rawLine of sseText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) continue;
+    const dataStr = line.slice("data:".length).trim();
+    if (!dataStr || dataStr === "[DONE]") continue;
+    const event = JSON.parse(dataStr) as {
+      type?: string;
+      message?: {
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_creation_input_tokens?: number;
+          cache_read_input_tokens?: number;
+        };
+      };
+      delta?: { type?: string; text?: string; stop_reason?: string };
+      usage?: { input_tokens?: number; output_tokens?: number };
+      error?: { type?: string; message?: string };
+    };
+    if (event.type === "error") {
+      throw new Error(
+        `Provider "anthropic" stream error (${event.error?.type ?? "stream_error"}): ${event.error?.message ?? "Unknown"}`,
+      );
+    }
+    if (event.type === "message_start" && event.message?.usage) {
+      const u = event.message.usage;
+      if (typeof u.input_tokens === "number") {
+        inputTokens =
+          u.input_tokens +
+          (u.cache_creation_input_tokens ?? 0) +
+          (u.cache_read_input_tokens ?? 0);
+      }
+      if (typeof u.output_tokens === "number") {
+        outputTokens = u.output_tokens;
+      }
+    } else if (
+      event.type === "content_block_delta" &&
+      event.delta?.type === "text_delta" &&
+      typeof event.delta.text === "string"
+    ) {
+      textChunks.push(event.delta.text);
+    } else if (event.type === "message_delta") {
+      if (typeof event.delta?.stop_reason === "string") stopReason = event.delta.stop_reason;
+      if (typeof event.usage?.input_tokens === "number") inputTokens = event.usage.input_tokens;
+      if (typeof event.usage?.output_tokens === "number") outputTokens = event.usage.output_tokens;
+    }
+  }
+
+  if (stopReason === "schema_enforcement_failed") {
+    throw new Error('Provider "anthropic" stopped with "schema_enforcement_failed" while producing attestation JSON.');
+  }
+  const text = textChunks.join("").trim();
+  if (!text) {
+    throw new Error('Unable to extract structured JSON response from provider "anthropic" SSE stream.');
+  }
+  const usage =
+    inputTokens !== undefined && outputTokens !== undefined
+      ? { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+      : null;
+  return { text, usage };
+}
+
+/**
+ * Universal Proxy-Mode TLS 1.3 zkTLS Evaluator (`23Sec V2.0`).
+ * Works identically on GitHub, GitLab, Bitbucket, Azure DevOps, Jenkins, and self-hosted Git:
+ * - Connects to the pinned official LLM provider through 23Security's blind TLSNotary verifier
+ * - Redacts BYOK API keys, repository source code, and privateFindings from the verifier
+ * - Proves `SHA256(redacted_snapshot || blinder)` (`PlaintextHash`) + verbatim system prompt + scores + `input_tokens`
+ */
+export class ZkTlsProverEvaluator implements ModelEvaluator {
+  constructor(
+    private readonly options: {
+      env?: Record<string, string | undefined>;
+      proverBin?: string;
+      proverInvoker?: (
+        proverBin: string,
+        input: ZkTlsProverInvocationInput,
+      ) => Promise<ZkTlsProverInvocationResult>;
+      providerPort?: number;
+      customRootCaPem?: string;
+      tlsVersion?: "1.3" | "1.2";
+    } = {},
+  ) {}
+
+  async evaluate(params: {
+    model: ApprovedModelSpec;
+    profiles: readonly TestingProfile[];
+    snapshot: RepoSnapshot | GitRepoSnapshot;
+    apiKey: string;
+    sessionTicket?: string;
+    verifierWsUrl?: string;
+  }): Promise<ModelEvaluationResult> {
+    const { model, profiles, snapshot, apiKey, sessionTicket, verifierWsUrl } = params;
+    const trimmedApiKey = apiKey?.trim() ?? "";
+    if (!trimmedApiKey) {
+      throw new Error(`Missing BYOK API key environment variable "${model.apiKeyEnvVar}" for "${model.modelId}".`);
+    }
+    if (!sessionTicket || !verifierWsUrl) {
+      throw new Error(
+        `Missing zkTLS session ticket or verifier WebSocket URL for model "${model.modelId}". Ensure pre-flight succeeded.`,
+      );
+    }
+    if (!("commitSha" in snapshot) || !("treeSha" in snapshot)) {
+      throw new Error(
+        "ZkTlsProverEvaluator requires a committed GitRepoSnapshot from readGitTreeReadOnly() (commitSha + treeSha).",
+      );
+    }
+
+    const systemPrompt = buildSystemPrompt(profiles);
+    const assessmentPrompt = buildGitLockedAssessmentPrompt({ profiles, snapshot });
+    const { bodyJson, extraHeaders } = buildProviderRequestPayload({
+      model,
+      systemPrompt,
+      assessmentPrompt,
+    });
+
+    const proverBin = this.options.proverBin ?? resolveZkTlsProverBinary(this.options.env ?? process.env);
+    const invoke = this.options.proverInvoker ?? invokeZkTlsProverBinary;
+
+    const result = await invoke(proverBin, {
+      verifierWsUrl,
+      sessionTicket,
+      model,
+      apiKey: trimmedApiKey,
+      extraHeaders,
+      requestBody: bodyJson,
+      commitSha: snapshot.commitSha,
+      treeSha: snapshot.treeSha,
+      ...(this.options.providerPort ? { providerPort: this.options.providerPort } : {}),
+      ...(this.options.customRootCaPem ? { customRootCaPem: this.options.customRootCaPem } : {}),
+      tlsVersion: this.options.tlsVersion ?? "1.3",
+    });
+
+    let rawText: string;
+    let usage: { inputTokens: number; outputTokens: number; totalTokens: number };
+    const ct = result.responseContentType.toLowerCase();
+    if (model.provider === "anthropic" && ct.includes("text/event-stream")) {
+      const parsedSse = parseAnthropicSseText(result.responseBody);
+      rawText = parsedSse.text;
+      usage = parsedSse.usage ?? result.receipt.payload.tokenUsage;
+    } else {
+      const body = JSON.parse(result.responseBody) as Record<string, unknown>;
+      rawText = extractProviderText(model.provider, body);
+      usage = result.receipt.payload.tokenUsage;
+    }
+
+    const parsedJson = parseProviderJson(rawText);
+    const rawEval = ModelRawEvaluationSchema.parse({
+      severityCounts: result.receipt.payload.severityCounts,
+      domainCoverageScore: result.receipt.payload.domainCoverageScore,
+      tokenUsage: usage,
+      privateFindings: parsedJson.privateFindings ?? [],
+    });
+
+    return {
+      ...rawEval,
+      zktlsReceipt: result.receipt,
+      snapshotOpening: result.opening,
+    };
+  }
+}
 
 /**
  * Production evaluator calling ONLY pinned official LLM provider origins.
@@ -455,28 +697,40 @@ function extractTokenUsage(
 export interface RunAttestationOptions {
   companySlug: string;
   repositoryId: string;
+  repository?: string;
+  scmProvider?: ScmProvider;
   commitSha: string;
+  treeSha?: string;
   profileIds: readonly string[];
   modelIds: readonly ApprovedModelId[];
-  snapshot: RepoSnapshot;
+  snapshot: RepoSnapshot | GitRepoSnapshot;
   env: Record<string, string | undefined>;
   evaluator: ModelEvaluator;
+  mode?: "zktls" | "github_oidc";
+  verifierWsUrl?: string;
+  sessionTickets?: Readonly<Record<string, string>>;
   allowLocalDryRun?: boolean;
 }
 
 export interface DualChannelRunOutput {
   /** Strictly sanitized payload (zero code, zero file paths, zero vulnerability details). */
   sanitizedPayload: SanitizedRunPayload;
-  /** Detailed Markdown report kept EXCLUSIVELY inside the customer's GitHub Actions Artifact — NEVER transmitted to 23Security. */
+  /** Verified zkTLS receipts signed by `23sec-zktls-verifier` (one per model in unified zkTLS mode). */
+  zktlsReceipts: SignedZkTlsReceipt[];
+  /** Private TLSNotary snapshot openings kept EXCLUSIVELY in customer artifacts for `<1s` auditor verification. */
+  snapshotOpenings: SnapshotCommitmentOpening[];
+  /** Detailed Markdown report kept EXCLUSIVELY inside the customer's CI artifact — NEVER transmitted to 23Security. */
   privateComplianceReportMarkdown: string;
-  /** SARIF 2.1.0 findings report kept EXCLUSIVELY inside the customer's GitHub Actions Artifact — NEVER transmitted to 23Security. */
+  /** SARIF 2.1.0 findings report kept EXCLUSIVELY inside the customer's CI artifact — NEVER transmitted to 23Security. */
   privateComplianceReportSarif: string;
 }
 
 export async function executeAttestationRun(options: RunAttestationOptions): Promise<DualChannelRunOutput> {
+  const mode = options.mode ?? (options.sessionTickets ? "zktls" : "github_oidc");
   assertUntamperedRunnerEnvironment({
     env: options.env,
     allowLocalDryRun: options.allowLocalDryRun,
+    mode,
   });
 
   if (options.profileIds.length === 0) {
@@ -496,6 +750,8 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
 
   const modelSpecs = options.modelIds.map((id) => getApprovedModelSpec(id));
   const sanitizedResults: SanitizedModelAttestation[] = [];
+  const zktlsReceipts: SignedZkTlsReceipt[] = [];
+  const snapshotOpenings: SnapshotCommitmentOpening[] = [];
   const privateSections: string[] = [];
   const sarifRuns: Array<Record<string, unknown>> = [];
 
@@ -507,7 +763,16 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
       profiles,
       snapshot: options.snapshot,
       apiKey,
+      sessionTicket: options.sessionTickets?.[spec.modelId],
+      verifierWsUrl: options.verifierWsUrl,
     });
+
+    if (rawEval.zktlsReceipt) {
+      zktlsReceipts.push(rawEval.zktlsReceipt);
+    }
+    if (rawEval.snapshotOpening) {
+      snapshotOpenings.push(rawEval.snapshotOpening);
+    }
 
     const computed = compute23SecScore({
       severityCounts: rawEval.severityCounts,
@@ -532,11 +797,33 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     sarifRuns.push(buildSarifRunForModel(spec, rawEval));
   }
 
+  const resolvedTreeSha =
+    options.treeSha ?? ("treeSha" in options.snapshot ? options.snapshot.treeSha : undefined);
+  const firstReceipt = zktlsReceipts[0];
+  const fileManifestSha256 =
+    "fileManifestSha256" in options.snapshot ? options.snapshot.fileManifestSha256 : undefined;
+
+  const isZkTls = zktlsReceipts.length > 0;
   const sanitizedPayload = validateSanitizedRunPayload({
-    schemaVersion: "23sec.run.v1",
+    schemaVersion: isZkTls ? "23sec.run.v2" : "23sec.run.v1",
+    ...(isZkTls ? { attestationMode: "zktls_git_lock" as const } : {}),
+    ...(options.scmProvider ? { scmProvider: options.scmProvider } : {}),
+    ...(options.repository ? { repository: options.repository } : {}),
     companySlug: options.companySlug,
     repositoryId: options.repositoryId,
     commitSha: options.commitSha,
+    ...(resolvedTreeSha ? { treeSha: resolvedTreeSha } : {}),
+    ...(isZkTls && firstReceipt && resolvedTreeSha
+      ? {
+          git: {
+            commitSha: options.commitSha,
+            treeSha: resolvedTreeSha,
+            snapshotCommitment: firstReceipt.payload.snapshotCommitment,
+            snapshotByteLength: firstReceipt.payload.snapshotByteLength,
+            ...(fileManifestSha256 ? { fileManifestSha256 } : {}),
+          },
+        }
+      : {}),
     actionVersion: ACTION_VERSION,
     profiles: profileRefs,
     scopeStats: {
@@ -549,12 +836,14 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const privateComplianceReportMarkdown = [
     `# 23Security Private Compliance Report — ${options.companySlug}`,
     "",
-    "> **CONFIDENTIAL — CUSTOMER GITHUB ACTIONS ARTIFACT ONLY.**",
-    "> Detailed findings below NEVER leave your GitHub-hosted runner and are NEVER sent to `api.23security.io` or `23Security.io`.",
-    "> Approving publication in your 23Security Portal or GitHub Environment publishes ONLY the sanitized post-quantum ML-DSA-87 signed 23Sec scores and severity tallies.",
+    "> **CONFIDENTIAL — CUSTOMER CI ARTIFACT ONLY.**",
+    "> Detailed findings below NEVER leave your runner and are NEVER sent to `api.23security.io` or `23Security.io`.",
+    "> Approving publication in your 23Security Portal publishes ONLY the sanitized post-quantum ML-DSA-87 signed 23Sec scores and severity tallies.",
     "",
-    `- **Repository ID:** \`${options.repositoryId}\``,
+    `- **Repository:** \`${options.repository ?? options.repositoryId}\``,
     `- **Commit SHA:** \`${options.commitSha}\``,
+    ...(resolvedTreeSha ? [`- **Git Tree SHA:** \`${resolvedTreeSha}\``] : []),
+    `- **Attestation Mode:** \`${isZkTls ? "zktls_git_lock (Proxy-Mode TLS 1.3)" : "github_oidc_v1"}\``,
     `- **Action Version:** \`${ACTION_VERSION}\``,
     `- **Testing Profiles:** ${profiles.map((p) => `${p.name} (\`${p.id}@v${p.version}\`)`).join(", ")}`,
     `- **Files Analyzed (Read-Only):** ${options.snapshot.filesAnalyzed} (${options.snapshot.totalBytesAnalyzed} bytes)`,
@@ -583,6 +872,8 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
 
   return {
     sanitizedPayload,
+    zktlsReceipts,
+    snapshotOpenings,
     privateComplianceReportMarkdown,
     privateComplianceReportSarif,
   };
@@ -700,11 +991,15 @@ export interface PreflightCheckResult {
   status: number;
   ready: boolean;
   githubRepository?: string;
+  repository?: string;
+  scmProvider?: ScmProvider;
   companySlug?: string;
   remainingCredits: number;
   companyOnboarded?: boolean;
   autoTopUpEnabled?: boolean;
   autoTopUpTriggered?: boolean;
+  verifierWsUrl?: string;
+  sessionTickets?: Record<string, string>;
   subscription?: {
     cadence: string;
     status: string;
@@ -717,16 +1012,22 @@ export interface PreflightCheckResult {
 }
 
 /**
- * Verifies GitHub OIDC claims, repository binding, and available run credits
- * against the 23Security platform BEFORE invoking any BYOK LLM APIs.
- * Prevents burning customer LLM tokens when credits hit 0 or OIDC config is invalid.
+ * Verifies authentication (GitHub OIDC, GitLab OIDC, or scoped company run token),
+ * repository binding, and available run credits against the 23Security platform BEFORE
+ * invoking any BYOK LLM APIs — and mints single-use zkTLS session tickets when ready.
  */
 export async function runPlatformPreflightCheck(options: {
   platformApiOrigin: string;
   oidcToken: string;
   companySlug: string;
   repositoryId: string;
+  repository?: string;
+  scmProvider?: ScmProvider;
   commitSha: string;
+  treeSha?: string;
+  models?: readonly ApprovedModelId[];
+  profileDigests?: readonly string[];
+  systemPromptSha256?: string;
   fetchImpl?: typeof fetch;
 }): Promise<PreflightCheckResult> {
   const fetchFn = options.fetchImpl ?? fetch;
@@ -739,7 +1040,13 @@ export async function runPlatformPreflightCheck(options: {
     body: JSON.stringify({
       companySlug: options.companySlug,
       repositoryId: options.repositoryId,
+      ...(options.repository ? { repository: options.repository } : {}),
+      ...(options.scmProvider ? { scmProvider: options.scmProvider } : {}),
       commitSha: options.commitSha,
+      ...(options.treeSha ? { treeSha: options.treeSha } : {}),
+      ...(options.models ? { models: options.models } : {}),
+      ...(options.profileDigests ? { profileDigests: options.profileDigests } : {}),
+      ...(options.systemPromptSha256 ? { systemPromptSha256: options.systemPromptSha256 } : {}),
     }),
   });
 
@@ -765,11 +1072,23 @@ export async function runPlatformPreflightCheck(options: {
       status: 200,
       ready: body.ready !== false,
       githubRepository: typeof body.githubRepository === "string" ? body.githubRepository : undefined,
+      repository:
+        typeof body.repository === "string"
+          ? body.repository
+          : typeof body.githubRepository === "string"
+            ? body.githubRepository
+            : undefined,
+      scmProvider: typeof body.scmProvider === "string" ? (body.scmProvider as ScmProvider) : undefined,
       companySlug: typeof body.companySlug === "string" ? body.companySlug : options.companySlug,
       remainingCredits: typeof body.remainingCredits === "number" ? body.remainingCredits : 0,
       companyOnboarded: typeof body.companyOnboarded === "boolean" ? body.companyOnboarded : undefined,
       autoTopUpEnabled: typeof body.autoTopUpEnabled === "boolean" ? body.autoTopUpEnabled : undefined,
       autoTopUpTriggered: typeof body.autoTopUpTriggered === "boolean" ? body.autoTopUpTriggered : undefined,
+      verifierWsUrl: typeof body.verifierWsUrl === "string" ? body.verifierWsUrl : undefined,
+      sessionTickets:
+        body.sessionTickets && typeof body.sessionTickets === "object"
+          ? (body.sessionTickets as Record<string, string>)
+          : undefined,
       subscription: (body.subscription as PreflightCheckResult["subscription"]) ?? null,
     };
   }

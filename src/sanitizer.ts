@@ -84,12 +84,27 @@ export const SanitizedModelAttestationSchema = z
   })
   .strict();
 
+export const GitLockMetadataSchema = z
+  .object({
+    commitSha: z.string().regex(/^[a-f0-9]{40}$/),
+    treeSha: z.string().regex(/^[a-f0-9]{40}$/),
+    snapshotCommitment: z.string().regex(/^(?:blake3|sha256):[a-f0-9]{64}$/),
+    snapshotByteLength: z.number().int().min(1),
+    fileManifestSha256: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+  })
+  .strict();
+
 export const SanitizedRunPayloadSchema = z
   .object({
-    schemaVersion: z.literal("23sec.run.v1"),
+    schemaVersion: z.enum(["23sec.run.v1", "23sec.run.v2"]),
+    attestationMode: z.enum(["zktls_git_lock", "github_oidc_v1"]).optional(),
+    scmProvider: z.enum(["github", "gitlab", "bitbucket", "azure_devops", "git"]).optional(),
+    repository: z.string().min(1).max(240).optional(),
     companySlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
-    repositoryId: z.string().regex(/^\d+$/),
+    repositoryId: z.string().regex(/^[a-zA-Z0-9._:/-]{1,240}$/),
     commitSha: z.string().regex(/^[a-f0-9]{40}$/),
+    treeSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
+    git: GitLockMetadataSchema.optional(),
     actionVersion: z.string().regex(/^v\d+\.\d+\.\d+$/),
     profiles: z.array(ProfileRunRefSchema).min(1).max(16),
     scopeStats: z
@@ -102,6 +117,7 @@ export const SanitizedRunPayloadSchema = z
   })
   .strict();
 
+export type GitLockMetadata = z.infer<typeof GitLockMetadataSchema>;
 export type SanitizedModelAttestation = z.infer<typeof SanitizedModelAttestationSchema>;
 export type SanitizedRunPayload = z.infer<typeof SanitizedRunPayloadSchema>;
 

@@ -1,4 +1,4 @@
-name: 23Security Zero-Code-Access Attestation (V1.0)
+name: 23Security Universal zkTLS + Git-Lock Attestation (V2.0)
 
 on:
   workflow_call:
@@ -18,7 +18,7 @@ on:
         default: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
         type: string
       auto_publish:
-        description: "Publish sanitized scores immediately without manual approval (default false -> review in Portal or GitHub Environment)"
+        description: "Publish sanitized scores immediately without manual approval (default false -> review in Portal)"
         required: false
         default: false
         type: boolean
@@ -28,23 +28,28 @@ on:
         default: false
         type: boolean
       artifact_retention_days:
-        description: "Retention days for the private compliance-report.md and 23sec-findings.sarif artifact in your repository (1-90)"
+        description: "Retention days for private compliance-report.md, 23sec-findings.sarif, and snapshot-opening-*.json artifacts (1-90)"
         required: false
         default: 30
         type: number
+      runner_image:
+        description: "Pinned official 23sec-runner container image (contains Node 22 + 23sec-zktls-prover binary)"
+        required: false
+        default: "ghcr.io/23step/23sec-runner:v2.0.0"
+        type: string
     secrets:
       GEMINI_API_KEY:
-        description: "Customer BYOK Google Gemini API key (stays exclusively inside this GitHub-hosted runner)"
+        description: "Customer BYOK Google Gemini API key (stays exclusively inside this runner; redacted from zkTLS)"
         required: false
       OPUS_API_KEY:
-        description: "Customer BYOK Anthropic Opus API key (stays exclusively inside this GitHub-hosted runner)"
+        description: "Customer BYOK Anthropic Opus API key (stays exclusively inside this runner; redacted from zkTLS)"
         required: false
       ASTRA_API_KEY:
-        description: "Customer BYOK Astra API key (stays exclusively inside this GitHub-hosted runner)"
+        description: "Customer BYOK Astra API key (stays exclusively inside this runner; redacted from zkTLS)"
         required: false
     outputs:
       run_id:
-        description: "Signed 23Security attestation run ID (pass to 23sec-publish.yml for GitHub Environment approval)"
+        description: "Signed 23Security attestation run ID"
         value: ${{ jobs.attest.outputs.run_id }}
       status:
         description: "Run publication status (pending_approval or published)"
@@ -52,9 +57,10 @@ on:
 
 jobs:
   attest:
-    name: "23Sec V1.0 Read-Only Multi-Model Attestation"
-    # Anti-Tampering Guarantee: strictly official GitHub-hosted runner (never caller-configurable)
+    name: "23Sec Universal zkTLS + Git-Lock Multi-Model Attestation"
     runs-on: ubuntu-latest
+    container:
+      image: ${{ inputs.runner_image }}
     permissions:
       contents: read
       id-token: write
@@ -62,14 +68,6 @@ jobs:
       run_id: ${{ steps.run.outputs.run_id }}
       status: ${{ steps.run.outputs.status }}
     steps:
-      - name: Verify Official GitHub-Hosted Runner Environment
-        shell: bash
-        run: |
-          if [ "${RUNNER_ENVIRONMENT}" != "github-hosted" ]; then
-            echo "::error::23Security strictly rejects self-hosted runners (RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT})."
-            exit 1
-          fi
-
       - name: Read-Only Repository Checkout (Hooks & Credentials Disabled)
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -78,24 +76,7 @@ jobs:
           submodules: false
           fetch-depth: 1
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: "22"
-
-      - name: Fetch Pinned 23Security Runner (v1.0.0)
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          repository: 23Step/23security-actions
-          ref: v1.0.0
-          path: .23security-runner
-          persist-credentials: false
-
-      - name: Build Verified Runner
-        working-directory: .23security-runner
-        run: npm ci --ignore-scripts && npm run build
-
-      - name: Execute Read-Only Multi-Model Attestation & Submit Sanitized OIDC Bundle
+      - name: Execute Universal zkTLS + Git-Lock Attestation
         id: run
         env:
           INPUT_COMPANY_SLUG: ${{ inputs.company_slug }}
@@ -107,9 +88,9 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
           ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
-        run: node .23security-runner/dist/runner/cli.js
+        run: 23sec-runner attest
 
-      - name: Upload Private Compliance Report Artifact (Stays Strictly in Customer Repo)
+      - name: Upload Private Compliance Report & Snapshot Openings (Stays Strictly in Customer Repo)
         if: always() && hashFiles('.23security-artifacts/*') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -1,0 +1,42 @@
+# 23Security Universal zkTLS + Git-Lock Attestation Template for Azure DevOps Pipelines
+# Configure Secret Pipeline Variables (Variable Group):
+#   - SEC23_RUN_TOKEN (scoped company run token from https://23security.io/portal)
+#   - GEMINI_API_KEY / OPUS_API_KEY / ASTRA_API_KEY (customer BYOK keys)
+
+trigger: none
+
+schedules:
+  - cron: "17 3 * * 1"
+    displayName: "Weekly 23Security Attestation (Mondays 03:17 UTC)"
+    branches:
+      include:
+        - main
+    always: true
+
+pool:
+  vmImage: ubuntu-latest
+
+container: ghcr.io/23step/23sec-runner:v2.0.0
+
+steps:
+  - checkout: self
+    fetchDepth: 1
+    persistCredentials: false
+
+  - script: 23sec-runner attest
+    displayName: "Execute Universal zkTLS + Git-Lock Security Attestation"
+    env:
+      SEC23_COMPANY_SLUG: your-company
+      SEC23_PROFILES: crest,soc2-type2,owasp-asvs
+      SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+      SEC23_RUN_TOKEN: $(SEC23_RUN_TOKEN)
+      GEMINI_API_KEY: $(GEMINI_API_KEY)
+      OPUS_API_KEY: $(OPUS_API_KEY)
+      ASTRA_API_KEY: $(ASTRA_API_KEY)
+
+  - task: PublishPipelineArtifact@1
+    condition: always()
+    displayName: "Upload Private Compliance Report & Snapshot Openings"
+    inputs:
+      targetPath: .23security-artifacts
+      artifact: 23security-private-report-$(Build.BuildId)

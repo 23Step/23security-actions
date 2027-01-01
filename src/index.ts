@@ -4,4 +4,6 @@ export * from "./scoring.js";
 export * from "./sanitizer.js";
 export * from "./crypto.js";
 export * from "./repo-reader.js";
+export * from "./git-snapshot.js";
+export * from "./zktls.js";
 export * from "./runner/engine.js";

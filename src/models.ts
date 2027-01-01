@@ -109,13 +109,22 @@ export const FORBIDDEN_OVERRIDE_ENV_VARS: readonly string[] = Object.freeze([
   "NODE_EXTRA_CA_CERTS",
 ]);
 
+export type RunnerTrustMode = "zktls" | "github_oidc";
+
 export interface AntiTamperCheckOptions {
   env: Record<string, string | undefined>;
   allowLocalDryRun?: boolean;
+  /**
+   * - `"zktls"`: Universal OSS runner mode (works across GitHub, GitLab, Bitbucket,
+   *   Azure DevOps, self-hosted Git, and local runners — TLS authenticity is proven
+   *   cryptographically via Proxy-Mode TLS 1.3 zkTLS + Git-tree hash lock).
+   * - `"github_oidc"`: Legacy v1.0 mode requiring official `github-hosted` runner env vars.
+   */
+  mode?: RunnerTrustMode;
 }
 
 export function assertUntamperedRunnerEnvironment(options: AntiTamperCheckOptions): void {
-  const { env, allowLocalDryRun = false } = options;
+  const { env, allowLocalDryRun = false, mode = "github_oidc" } = options;
 
   if (env.NODE_TLS_REJECT_UNAUTHORIZED === "0") {
     throw new Error("Anti-tampering violation: NODE_TLS_REJECT_UNAUTHORIZED=0 is strictly prohibited.");
@@ -130,7 +139,7 @@ export function assertUntamperedRunnerEnvironment(options: AntiTamperCheckOption
     }
   }
 
-  if (!allowLocalDryRun) {
+  if (!allowLocalDryRun && mode === "github_oidc") {
     if (env.GITHUB_ACTIONS !== "true") {
       throw new Error("Anti-tampering violation: attested runs must execute inside GitHub Actions.");
     }
