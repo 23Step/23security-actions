@@ -1,0 +1,41 @@
+# 23Security Universal zkTLS + Git-Lock Attestation Template for GitLab CI
+# Include in your `.gitlab-ci.yml` or copy directly as a job.
+#
+# Required GitLab CI/CD Masked Variables (stay strictly inside your runner):
+#   - GEMINI_API_KEY (if using gemini-neon xhard)
+#   - OPUS_API_KEY   (if using opus 5.6 max)
+#   - ASTRA_API_KEY  (if using Astra 6.3 max)
+#
+# Authentication:
+#   - On GitLab.com SaaS: uses zero-secret `id_tokens: SEC23_OIDC_TOKEN` automatically!
+#   - On GitLab Self-Managed: set masked CI variable `SEC23_RUN_TOKEN` from https://23security.io/portal
+
+.23security_attest:
+  image: ghcr.io/23step/23sec-runner:v2.0.0
+  variables:
+    GIT_DEPTH: "1"
+    SEC23_COMPANY_SLUG: "your-company"
+    SEC23_PROFILES: "crest,soc2-type2,owasp-asvs"
+    SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+    SEC23_AUTO_PUBLISH: "false"
+    SEC23_SKIP_IF_NO_CREDITS: "false"
+    SEC23_ARTIFACT_DIR: ".23security-artifacts"
+  id_tokens:
+    SEC23_OIDC_TOKEN:
+      aud: https://api.23security.io
+  script:
+    - 23sec-runner attest
+  artifacts:
+    when: always
+    expire_in: 30 days
+    access: developer
+    paths:
+      - .23security-artifacts/compliance-report.md
+      - .23security-artifacts/23sec-findings.sarif
+      - .23security-artifacts/snapshot-opening-*.json
+      - .23security-artifacts/attestation.json
+
+23security_attest:
+  extends: .23security_attest
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "schedule"'

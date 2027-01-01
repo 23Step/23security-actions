@@ -1,0 +1,25 @@
+# 23Security Universal zkTLS + Git-Lock Attestation Template for Bitbucket Pipelines
+# Configure Repository/Workspace Secured Variables:
+#   - SEC23_RUN_TOKEN (scoped company run token from https://23security.io/portal)
+#   - GEMINI_API_KEY / OPUS_API_KEY / ASTRA_API_KEY (customer BYOK keys)
+
+image: ghcr.io/23step/23sec-runner:v2.0.0
+
+pipelines:
+  custom:
+    23security-attest:
+      - step:
+          name: "23Sec Universal zkTLS + Git-Lock Attestation"
+          clone:
+            depth: 1
+          script:
+            - export SEC23_COMPANY_SLUG="your-company"
+            - export SEC23_PROFILES="crest,soc2-type2,owasp-asvs"
+            - export SEC23_MODELS="gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+            - export SEC23_SKIP_IF_NO_CREDITS="false"
+            - 23sec-runner attest
+          artifacts:
+            - .23security-artifacts/compliance-report.md
+            - .23security-artifacts/23sec-findings.sarif
+            - .23security-artifacts/snapshot-opening-*.json
+            - .23security-artifacts/attestation.json

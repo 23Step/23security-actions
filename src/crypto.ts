@@ -50,16 +50,39 @@ export interface JwksDocument {
   keys: SigningPublicJwk[];
 }
 
+export interface ZkTlsProvenanceBlock {
+  protocol: "tlsn-proxy-tls13";
+  tlsVersion: "TLSv1.3" | "TLSv1.2";
+  providerHost: string;
+  providerPath: string;
+  sessionId: string;
+  verifierKeyId: string;
+  systemPromptSha256: string;
+  verifiedAt: string;
+}
+
+export interface GitLockProvenanceBlock {
+  scmProvider: "github" | "gitlab" | "bitbucket" | "azure_devops" | "git";
+  repository: string;
+  commitSha: string;
+  treeSha: string;
+  snapshotCommitment: string;
+  snapshotByteLength: number;
+  fileManifestSha256?: string;
+}
+
 export interface SignedAttestationBundle {
-  bundleVersion: "23sec.signed-bundle.v1";
+  bundleVersion: "23sec.signed-bundle.v1" | "23sec.signed-bundle.v2";
   kid: string;
   alg: BundleSigningAlg;
   payload: {
     runId: string;
     companySlug: string;
     repositoryId: string;
+    repository?: string;
     commitSha: string;
     actionVersion: string;
+    attestationMode?: "zktls_git_lock" | "github_oidc_v1";
     scoreIdentifier: "23Sec-V1.0-Gemini" | "23Sec-V1.0-Opus" | "23Sec-V1.0-Astra";
     modelId: "gemini-neon xhard" | "opus 5.6 max" | "Astra 6.3 max";
     score: number;
@@ -83,13 +106,15 @@ export interface SignedAttestationBundle {
       version: string;
       promptDigest: string;
     }>;
-    oidc: {
+    git?: GitLockProvenanceBlock;
+    zktls?: ZkTlsProvenanceBlock;
+    oidc?: {
       issuer: string;
       repositoryId: string;
       sha: string;
       jobWorkflowRef: string;
       jobWorkflowSha: string;
-      runnerEnvironment: "github-hosted";
+      runnerEnvironment: string;
       jti: string;
     };
     attestedAt: string;
@@ -107,14 +132,18 @@ export interface VerifyOptions {
 export interface VerificationResult {
   valid: boolean;
   algorithm: BundleSigningAlg | string;
+  attestationMode: "zktls_git_lock" | "github_oidc_v1";
   isPostQuantum: boolean;
   legacyWarning?: string;
   checks: {
     keyFound: boolean;
     payloadDigestMatches: boolean;
     signatureValid: boolean;
+    provenanceValid: boolean;
     githubHostedRunner: boolean;
     pinnedOfficialWorkflow: boolean;
+    zktlsVerified: boolean;
+    gitHashLocked: boolean;
     approvedModelBinding: boolean;
   };
   errors: string[];
@@ -229,16 +258,81 @@ export async function verifySignedAttestationBundle(
     }
   }
 
-  const githubHostedRunner = bundle.payload.oidc.runnerEnvironment === "github-hosted";
-  if (!githubHostedRunner) {
-    errors.push(`Invalid runner_environment: ${bundle.payload.oidc.runnerEnvironment}`);
-  }
+const APPROVED_PROVIDER_HOSTS: Readonly<Record<string, string>> = {
+  "gemini-neon xhard": "generativelanguage.googleapis.com",
+  "opus 5.6 max": "api.anthropic.com",
+  "Astra 6.3 max": "api.astra.ai",
+};
 
-  const pinnedOfficialWorkflow =
-    bundle.payload.oidc.jobWorkflowRef.startsWith(allowedWorkflowPrefix) &&
-    /^[a-f0-9]{40}$/.test(bundle.payload.oidc.jobWorkflowSha);
-  if (!pinnedOfficialWorkflow) {
-    errors.push(`Workflow ref "${bundle.payload.oidc.jobWorkflowRef}" is not a pinned official 23Security workflow.`);
+  const isZkTlsMode =
+    bundle.payload.attestationMode === "zktls_git_lock" || Boolean(bundle.payload.zktls);
+  const attestationMode: "zktls_git_lock" | "github_oidc_v1" = isZkTlsMode
+    ? "zktls_git_lock"
+    : "github_oidc_v1";
+
+  let githubHostedRunner = false;
+  let pinnedOfficialWorkflow = false;
+  let zktlsVerified = false;
+  let gitHashLocked = false;
+  let provenanceValid = false;
+
+  if (isZkTlsMode) {
+    const z = bundle.payload.zktls;
+    const g = bundle.payload.git;
+    const expectedHost = APPROVED_PROVIDER_HOSTS[bundle.payload.modelId];
+
+    zktlsVerified = Boolean(
+      z &&
+        z.protocol === "tlsn-proxy-tls13" &&
+        (z.tlsVersion === "TLSv1.3" || z.tlsVersion === "TLSv1.2") &&
+        expectedHost &&
+        z.providerHost.toLowerCase() === expectedHost &&
+        /^sha256:[a-f0-9]{64}$/.test(z.systemPromptSha256) &&
+        z.sessionId.length >= 4,
+    );
+    if (!zktlsVerified) {
+      errors.push(
+        `Invalid zkTLS provenance block (host="${z?.providerHost ?? "missing"}", expected="${expectedHost ?? "unknown"}").`,
+      );
+    }
+
+    gitHashLocked = Boolean(
+      g &&
+        /^[a-f0-9]{40}$/.test(g.commitSha) &&
+        g.commitSha === bundle.payload.commitSha &&
+        /^[a-f0-9]{40}$/.test(g.treeSha) &&
+        /^(?:blake3|sha256):[a-f0-9]{64}$/.test(g.snapshotCommitment) &&
+        g.snapshotByteLength > 0,
+    );
+    if (!gitHashLocked) {
+      errors.push("Invalid or incomplete Git hash lock (commitSha, treeSha, or snapshotCommitment missing/mismatched).");
+    }
+
+    // Optional OIDC enrichment check when present alongside zkTLS
+    if (bundle.payload.oidc) {
+      githubHostedRunner = bundle.payload.oidc.runnerEnvironment === "github-hosted";
+      pinnedOfficialWorkflow =
+        bundle.payload.oidc.jobWorkflowRef.startsWith(allowedWorkflowPrefix) &&
+        /^[a-f0-9]{40}$/.test(bundle.payload.oidc.jobWorkflowSha);
+    }
+
+    provenanceValid = zktlsVerified && gitHashLocked;
+  } else {
+    githubHostedRunner = bundle.payload.oidc?.runnerEnvironment === "github-hosted";
+    if (!githubHostedRunner) {
+      errors.push(`Invalid runner_environment: ${bundle.payload.oidc?.runnerEnvironment ?? "missing"}`);
+    }
+
+    pinnedOfficialWorkflow =
+      Boolean(bundle.payload.oidc?.jobWorkflowRef?.startsWith(allowedWorkflowPrefix)) &&
+      /^[a-f0-9]{40}$/.test(bundle.payload.oidc?.jobWorkflowSha ?? "");
+    if (!pinnedOfficialWorkflow) {
+      errors.push(
+        `Workflow ref "${bundle.payload.oidc?.jobWorkflowRef ?? "missing"}" is not a pinned official 23Security workflow.`,
+      );
+    }
+
+    provenanceValid = githubHostedRunner && pinnedOfficialWorkflow;
   }
 
   const approvedModelBinding = MODEL_SCORE_MAP[bundle.payload.modelId] === bundle.payload.scoreIdentifier;
@@ -250,22 +344,25 @@ export async function verifySignedAttestationBundle(
     keyFound &&
     payloadDigestMatches &&
     signatureValid &&
-    githubHostedRunner &&
-    pinnedOfficialWorkflow &&
+    provenanceValid &&
     approvedModelBinding &&
     !(alg === "EdDSA" && requirePqc);
 
   return {
     valid,
     algorithm: alg,
+    attestationMode,
     isPostQuantum,
     ...(legacyWarning ? { legacyWarning } : {}),
     checks: {
       keyFound,
       payloadDigestMatches,
       signatureValid,
+      provenanceValid,
       githubHostedRunner,
       pinnedOfficialWorkflow,
+      zktlsVerified,
+      gitHashLocked,
       approvedModelBinding,
     },
     errors,

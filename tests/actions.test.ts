@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +15,22 @@ import { compute23SecScore } from "../src/scoring.js";
 import { readOptionalCompanyProfile, validateSanitizedRunPayload } from "../src/sanitizer.js";
 import { readRepositoryReadOnly } from "../src/repo-reader.js";
 import {
+  computeBlindedBlake3Commitment,
+  normalizeGitRepositoryUrl,
+  readGitTreeReadOnly,
+  verifyGitRepositoryAgainstOpening,
+} from "../src/git-snapshot.js";
+import {
+  computeSystemPromptSha256,
+  detectRunnerAuth,
+  type SignedZkTlsReceipt,
+} from "../src/zktls.js";
+import {
   executeAttestationRun,
   ModelEvaluator,
   OfficialProviderEvaluator,
   runPlatformPreflightCheck,
+  ZkTlsProverEvaluator,
 } from "../src/runner/engine.js";
 import {
   canonicalJson,
@@ -661,5 +674,378 @@ describe("23security-actions core security guarantees", () => {
     });
     expect(fallbackResult.ready).toBe(true);
     expect(fallbackResult.unsupportedEndpoint).toBe(true);
+  });
+
+  it("reads strictly from committed Git object storage, ignores dirty files, and detects fake side-branch or tampered snapshot openings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-git-lock-"));
+    const git = (...args: string[]) =>
+      execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "23Sec Test",
+          GIT_AUTHOR_EMAIL: "test@23security.io",
+          GIT_COMMITTER_NAME: "23Sec Test",
+          GIT_COMMITTER_EMAIL: "test@23security.io",
+        },
+      }).trim();
+
+    try {
+      git("init", "-b", "main");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "auth.ts"), "export function login(u: string) { return u.length > 0; }\n");
+      writeFileSync(join(dir, ".env"), "SECRET_KEY=never_include\n");
+      git("add", ".");
+      git("commit", "-m", "initial production commit");
+      const mainCommit = git("rev-parse", "HEAD");
+
+      // Dirty the working directory with an uncommitted edit and untracked file — Git snapshot MUST ignore both!
+      writeFileSync(join(dir, "src", "auth.ts"), "export const hackedDirtyEdit = true;\n");
+      writeFileSync(join(dir, "src", "untracked.ts"), "export const untracked = 1;\n");
+
+      const snap = readGitTreeReadOnly({ rootDir: dir });
+      expect(snap.commitSha).toBe(mainCommit);
+      expect(snap.treeSha).toMatch(/^[a-f0-9]{40}$/);
+      expect(snap.filesAnalyzed).toBe(1);
+      expect(snap.skippedSecretFiles).toBe(1);
+      expect(snap.entries[0]?.relativePath).toBe("src/auth.ts");
+      expect(snap.entries[0]?.content).toContain("export function login");
+      expect(snap.entries[0]?.content).not.toContain("hackedDirtyEdit");
+
+      // Create valid BLAKE3 opening matching TLSNotary PlaintextHash
+      const blinder = Buffer.from("00112233445566778899aabbccddeeff", "hex");
+      const commitment = computeBlindedBlake3Commitment(snap.snapshotJsonEscapedBytes, blinder);
+      const opening = {
+        version: "23sec.snapshot-opening.v1" as const,
+        alg: "blake3" as const,
+        modelId: "opus 5.6 max",
+        scoreIdentifier: "23Sec-V1.0-Opus",
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        snapshotCommitment: commitment,
+        snapshotByteLength: snap.snapshotJsonEscapedBytes.byteLength,
+        transcriptRange: [200, 200 + snap.snapshotJsonEscapedBytes.byteLength] as [number, number],
+        blinderHex: blinder.toString("hex"),
+      };
+
+      const validAudit = verifyGitRepositoryAgainstOpening({
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        expectedSnapshotCommitment: commitment,
+        expectedSnapshotByteLength: snap.snapshotJsonEscapedBytes.byteLength,
+        opening,
+        branch: "main",
+      });
+      expect(validAudit.valid).toBe(true);
+      expect(validAudit.checks.branchAncestor).toBe(true);
+      expect(validAudit.checks.snapshotCommitmentMatches).toBe(true);
+
+      // Tampered commitment (simulating "hello world" substitution during zkTLS) MUST fail deterministically
+      const fakeCommitment = computeBlindedBlake3Commitment(Buffer.from("hello world"), blinder);
+      const tamperedAudit = verifyGitRepositoryAgainstOpening({
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        expectedSnapshotCommitment: fakeCommitment,
+        opening: { ...opening, snapshotCommitment: fakeCommitment },
+        branch: "main",
+      });
+      expect(tamperedAudit.valid).toBe(false);
+      expect(tamperedAudit.checks.snapshotCommitmentMatches).toBe(false);
+
+      // Create an orphan fake side-branch commit and verify `--branch main` catches it!
+      git("checkout", "--orphan", "fake-clean");
+      git("rm", "-rf", ".");
+      writeFileSync(join(dir, "index.ts"), "export const clean = true;\n");
+      git("add", "index.ts");
+      git("commit", "-m", "fake hello world repo");
+      const orphanCommit = git("rev-parse", "HEAD");
+      const orphanSnap = readGitTreeReadOnly({ rootDir: dir, commitRef: orphanCommit });
+      const orphanCommitHash = computeBlindedBlake3Commitment(orphanSnap.snapshotJsonEscapedBytes, blinder);
+
+      const orphanAudit = verifyGitRepositoryAgainstOpening({
+        repoDir: dir,
+        commitSha: orphanCommit,
+        treeSha: orphanSnap.treeSha,
+        expectedSnapshotCommitment: orphanCommitHash,
+        opening: {
+          ...opening,
+          commitSha: orphanCommit,
+          treeSha: orphanSnap.treeSha,
+          snapshotCommitment: orphanCommitHash,
+          snapshotByteLength: orphanSnap.snapshotJsonEscapedBytes.byteLength,
+        },
+        branch: "main",
+      });
+      expect(orphanAudit.valid).toBe(false);
+      expect(orphanAudit.checks.branchAncestor).toBe(false);
+      expect(orphanAudit.errors.join(" ")).toContain("NOT an ancestor");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("auto-detects CI auth across GitLab OIDC, Bitbucket, Azure DevOps, and GitHub, and normalizes multi-level GitLab subgroups", async () => {
+    expect(normalizeGitRepositoryUrl("git@gitlab.com:acme/security/platform/api.git")).toEqual({
+      scmProvider: "gitlab",
+      repository: "gitlab.com/acme/security/platform/api",
+    });
+    expect(normalizeGitRepositoryUrl("https://bitbucket.org/acme-ws/payments.git")).toEqual({
+      scmProvider: "bitbucket",
+      repository: "bitbucket.org/acme-ws/payments",
+    });
+    expect(normalizeGitRepositoryUrl("https://dev.azure.com/acme-org/core/_git/web")).toEqual({
+      scmProvider: "azure_devops",
+      repository: "dev.azure.com/acme-org/core/_git/web",
+    });
+
+    // GitLab.com zero-secret OIDC auto-detection
+    const glAuth = await detectRunnerAuth({
+      env: {
+        GITLAB_CI: "true",
+        CI_SERVER_HOST: "gitlab.com",
+        CI_PROJECT_PATH: "acme/security/subteam/payments",
+        CI_PROJECT_ID: "424242",
+        SEC23_OIDC_TOKEN: "gitlab.oidc.jwt",
+      },
+      workspaceDir: process.cwd(),
+      platformApiOrigin: "https://api.23security.io",
+    });
+    expect(glAuth.authKind).toBe("gitlab_oidc");
+    expect(glAuth.scmProvider).toBe("gitlab");
+    expect(glAuth.repository).toBe("gitlab.com/acme/security/subteam/payments");
+    expect(glAuth.repositoryId).toBe("424242");
+
+    // Bitbucket Pipelines run-token auto-detection (UUID repo ID)
+    const bbAuth = await detectRunnerAuth({
+      env: {
+        BITBUCKET_BUILD_NUMBER: "88",
+        BITBUCKET_REPO_FULL_NAME: "acme-ws/payments",
+        BITBUCKET_REPO_UUID: "{550e8400-e29b-41d4-a716-446655440000}",
+        SEC23_RUN_TOKEN: "23sec_rt_testtoken",
+      },
+      workspaceDir: process.cwd(),
+      platformApiOrigin: "https://api.23security.io",
+    });
+    expect(bbAuth.authKind).toBe("run_token");
+    expect(bbAuth.scmProvider).toBe("bitbucket");
+    expect(bbAuth.repository).toBe("bitbucket.org/acme-ws/payments");
+    expect(bbAuth.repositoryId).toBe("550e8400-e29b-41d4-a716-446655440000");
+  });
+
+  it("executes unified zkTLS + Git-lock attestation on GitLab/self-hosted runners and verifies ML-DSA-87 zktls_git_lock bundles", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-zktls-run-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "api.ts"), "export const handler = () => 'ok';\n");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], {
+        cwd: dir,
+        env: {
+          ...process.env,
+          GIT_AUTHOR_NAME: "Test",
+          GIT_AUTHOR_EMAIL: "test@23security.io",
+          GIT_COMMITTER_NAME: "Test",
+          GIT_COMMITTER_EMAIL: "test@23security.io",
+        },
+      });
+
+      const snapshot = readGitTreeReadOnly({ rootDir: dir });
+      const profiles = [TESTING_PROFILES[0]];
+      const sysSha = computeSystemPromptSha256(profiles);
+      const blinderHex = "aabbccddeeff00112233445566778899";
+      const commitment = computeBlindedBlake3Commitment(
+        snapshot.snapshotJsonEscapedBytes,
+        Buffer.from(blinderHex, "hex"),
+      );
+
+      const mockReceipt: SignedZkTlsReceipt = {
+        payload: {
+          receiptVersion: "23sec.zktls-receipt.v1",
+          sessionId: "ses_zktls_001",
+          companySlug: "acme-gitlab",
+          repository: "gitlab.com/acme/sub/api",
+          commitSha: snapshot.commitSha,
+          treeSha: snapshot.treeSha,
+          modelId: "opus 5.6 max",
+          scoreIdentifier: "23Sec-V1.0-Opus",
+          provider: "anthropic",
+          providerHost: "api.anthropic.com",
+          providerPath: "/v1/messages",
+          tlsVersion: "TLSv1.3",
+          systemPromptSha256: sysSha,
+          snapshotCommitment: commitment,
+          snapshotByteLength: snapshot.snapshotJsonEscapedBytes.byteLength,
+          severityCounts: { critical: 0, high: 0, medium: 1, low: 0, info: 0 },
+          domainCoverageScore: 98,
+          tokenUsage: { inputTokens: 14500, outputTokens: 640, totalTokens: 15140 },
+          verifiedAt: "2027-01-01T06:00:00.000Z",
+        },
+        kid: "23sec-zktls-v1",
+        macB64url: "dGVzdF9tYWNfYmFzZTY0dXJsX3ZhbHVlX3BhZGRlZA",
+      };
+
+      const evaluator = new ZkTlsProverEvaluator({
+        proverInvoker: async (_bin, input) => {
+          expect(input.verifierWsUrl).toBe("wss://api.23security.io/api/v1/zktls/session");
+          expect(input.requestBody).toContain("<<<23SEC_SNAPSHOT_START>>>");
+          expect(input.requestBody).toContain("<<<23SEC_SNAPSHOT_END>>>");
+          expect(input.requestBody).toContain(`Git Lock: commit=${snapshot.commitSha} tree=${snapshot.treeSha}`);
+          return {
+            receipt: mockReceipt,
+            opening: {
+              version: "23sec.snapshot-opening.v1",
+              alg: "blake3",
+              modelId: "opus 5.6 max",
+              scoreIdentifier: "23Sec-V1.0-Opus",
+              commitSha: snapshot.commitSha,
+              treeSha: snapshot.treeSha,
+              snapshotCommitment: commitment,
+              snapshotByteLength: snapshot.snapshotJsonEscapedBytes.byteLength,
+              transcriptRange: [100, 100 + snapshot.snapshotJsonEscapedBytes.byteLength],
+              blinderHex,
+            },
+            httpStatus: 200,
+            responseContentType: "application/json",
+            responseBody: JSON.stringify({
+              content: [
+                {
+                  type: "text",
+                  text: JSON.stringify({
+                    severityCounts: { critical: 0, high: 0, medium: 1, low: 0, info: 0 },
+                    domainCoverageScore: 98,
+                    privateFindings: [
+                      {
+                        id: "F-1",
+                        severity: "medium",
+                        domain: "Headers",
+                        title: "Missing HSTS header",
+                        location: "src/api.ts:1",
+                        description: "HSTS not configured",
+                        remediation: "Set Strict-Transport-Security",
+                      },
+                    ],
+                  }),
+                },
+              ],
+              usage: { input_tokens: 14500, output_tokens: 640 },
+            }),
+          };
+        },
+      });
+
+      const runOutput = await executeAttestationRun({
+        companySlug: "acme-gitlab",
+        repositoryId: "424242",
+        repository: "gitlab.com/acme/sub/api",
+        scmProvider: "gitlab",
+        commitSha: snapshot.commitSha,
+        treeSha: snapshot.treeSha,
+        profileIds: ["crest"],
+        modelIds: ["opus 5.6 max"],
+        snapshot,
+        env: { GITLAB_CI: "true", OPUS_API_KEY: "sk-ant-test" },
+        mode: "zktls",
+        verifierWsUrl: "wss://api.23security.io/api/v1/zktls/session",
+        sessionTickets: { "opus 5.6 max": "ticket.sig" },
+        evaluator,
+      });
+
+      expect(runOutput.sanitizedPayload.schemaVersion).toBe("23sec.run.v2");
+      expect(runOutput.sanitizedPayload.attestationMode).toBe("zktls_git_lock");
+      expect(runOutput.sanitizedPayload.git?.treeSha).toBe(snapshot.treeSha);
+      expect(runOutput.sanitizedPayload.git?.snapshotCommitment).toBe(commitment);
+      expect(runOutput.zktlsReceipts).toHaveLength(1);
+      expect(runOutput.snapshotOpenings).toHaveLength(1);
+      expect(JSON.stringify(runOutput.sanitizedPayload)).not.toContain("Missing HSTS header");
+
+      // Sign & verify the resulting ML-DSA-87 zktls_git_lock bundle offline
+      const seed = new Uint8Array(ml_dsa87.lengths.seed ?? 32);
+      webcrypto.getRandomValues(seed);
+      const { publicKey, secretKey } = ml_dsa87.keygen(seed);
+      const bundlePayload: SignedAttestationBundle["payload"] = {
+        runId: "run_zktls_001",
+        companySlug: "acme-gitlab",
+        repositoryId: "424242",
+        repository: "gitlab.com/acme/sub/api",
+        commitSha: snapshot.commitSha,
+        actionVersion: "v1.0.0",
+        attestationMode: "zktls_git_lock",
+        scoreIdentifier: "23Sec-V1.0-Opus",
+        modelId: "opus 5.6 max",
+        score: 928,
+        maxScore: 950,
+        grade: "A+",
+        severityCounts: { critical: 0, high: 0, medium: 1, low: 0, info: 0 },
+        domainCoverageScore: 98,
+        tokenUsage: { inputTokens: 14500, outputTokens: 640, totalTokens: 15140 },
+        profiles: [{ profileId: "crest", version: "1.0.0", promptDigest: computePromptDigest(TESTING_PROFILES[0]) }],
+        git: {
+          scmProvider: "gitlab",
+          repository: "gitlab.com/acme/sub/api",
+          commitSha: snapshot.commitSha,
+          treeSha: snapshot.treeSha,
+          snapshotCommitment: commitment,
+          snapshotByteLength: snapshot.snapshotJsonEscapedBytes.byteLength,
+        },
+        zktls: {
+          protocol: "tlsn-proxy-tls13",
+          tlsVersion: "TLSv1.3",
+          providerHost: "api.anthropic.com",
+          providerPath: "/v1/messages",
+          sessionId: "ses_zktls_001",
+          verifierKeyId: "23sec-zktls-v1",
+          systemPromptSha256: sysSha,
+          verifiedAt: "2027-01-01T06:00:00.000Z",
+        },
+        attestedAt: "2027-01-01T06:00:01.000Z",
+      };
+
+      const bytes = new TextEncoder().encode(canonicalJson(bundlePayload));
+      const digestHex = Buffer.from(await webcrypto.subtle.digest("SHA-256", bytes)).toString("hex");
+      const sig = ml_dsa87.sign(bytes, secretKey);
+      const bundle: SignedAttestationBundle = {
+        bundleVersion: "23sec.signed-bundle.v2",
+        kid: "23sec-mldsa87-2027-v1",
+        alg: "ML-DSA-87",
+        payload: bundlePayload,
+        payloadSha256: `sha256:${digestHex}`,
+        signature: Buffer.from(sig).toString("base64url"),
+      };
+      const jwks = {
+        keys: [
+          {
+            kty: "AKP" as const,
+            alg: "ML-DSA-87" as const,
+            pub: Buffer.from(publicKey).toString("base64url"),
+            kid: "23sec-mldsa87-2027-v1",
+            use: "sig" as const,
+          },
+        ],
+      };
+
+      const verified = await verifySignedAttestationBundle(bundle, jwks, { requirePqc: true });
+      expect(verified.valid).toBe(true);
+      expect(verified.attestationMode).toBe("zktls_git_lock");
+      expect(verified.checks.zktlsVerified).toBe(true);
+      expect(verified.checks.gitHashLocked).toBe(true);
+
+      // Spoofed LLM host in zktls block must fail even before signature check
+      const spoofed = {
+        ...bundle,
+        payload: {
+          ...bundle.payload,
+          zktls: { ...bundle.payload.zktls!, providerHost: "evil-llm.example.com" },
+        },
+      };
+      const spoofedRes = await verifySignedAttestationBundle(spoofed, jwks, { requirePqc: true });
+      expect(spoofedRes.valid).toBe(false);
+      expect(spoofedRes.checks.zktlsVerified).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

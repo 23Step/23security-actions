@@ -7,13 +7,13 @@ import {
   getApprovedModelSpec,
   isApprovedModelId,
 } from "../models.js";
-import { getTestingProfile } from "../profiles.js";
-import { readRepositoryReadOnly } from "../repo-reader.js";
+import { computePromptDigest, getTestingProfile } from "../profiles.js";
+import { readGitTreeReadOnly } from "../git-snapshot.js";
 import { readOptionalCompanyProfile } from "../sanitizer.js";
+import { computeSystemPromptSha256, detectRunnerAuth } from "../zktls.js";
 import {
-  OfficialProviderEvaluator,
+  ZkTlsProverEvaluator,
   executeAttestationRun,
-  fetchGitHubOidcToken,
   runPlatformPreflightCheck,
 } from "./engine.js";
 
@@ -29,31 +29,101 @@ function appendGitHubOutput(env: Record<string, string | undefined>, key: string
   }
 }
 
+function parseCliArgs(argv: string[]): Record<string, string | boolean> {
+  const out: Record<string, string | boolean> = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (!token.startsWith("--")) continue;
+    const key = token.slice(2);
+    const next = argv[i + 1];
+    if (!next || next.startsWith("--")) {
+      out[key] = true;
+    } else {
+      out[key] = next;
+      i += 1;
+    }
+  }
+  return out;
+}
+
 async function main(): Promise<void> {
+  const argv = process.argv.slice(2);
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(
+      [
+        "Usage: 23sec-runner [attest] [options]",
+        "",
+        "Universal zero-code-access zkTLS + Git-lock attestation runner for GitHub, GitLab, Bitbucket, Azure DevOps, and self-hosted Git.",
+        "",
+        "Options (also configurable via INPUT_* / SEC23_* env vars):",
+        "  --company <slug>          Registered 23Security company slug",
+        "  --profiles <csv>          Comma-separated methodology profiles (default: crest)",
+        "  --models <csv>            Comma-separated approved V1.0 models",
+        "  --repo-dir <path>         Git workspace path (default: GITHUB_WORKSPACE / CI_PROJECT_DIR / cwd)",
+        "  --commit-ref <ref>        Git commit/ref to snapshot from object storage (default: HEAD)",
+        "  --artifact-dir <dir>      Local directory for private reports & openings (default: .23security-artifacts)",
+        "  --auto-publish            Publish immediately without manual portal review",
+        "  --skip-if-no-credits      Exit 0 cleanly during pre-flight if 0 credits remain",
+      ].join("\n"),
+    );
+    return;
+  }
+
+  const cli = parseCliArgs(argv);
   const env = process.env;
-  const companySlug = env.INPUT_COMPANY_SLUG ?? "";
-  const repositoryId = env.GITHUB_REPOSITORY_ID ?? env.INPUT_REPOSITORY_ID ?? "";
-  const commitSha = env.GITHUB_SHA ?? env.INPUT_COMMIT_SHA ?? "";
-  const skipIfNoCredits = (env.INPUT_SKIP_IF_NO_CREDITS ?? "false").trim().toLowerCase() === "true";
-  const autoPublish = (env.INPUT_AUTO_PUBLISH ?? "false").trim().toLowerCase() === "true";
-  const artifactDir = env.INPUT_ARTIFACT_DIR?.trim() || ".23security-artifacts";
-  const platformApiOrigin = "https://api.23security.io"; // Pinned official origin (never overridable)
 
-  // Fail fast locally on runner tampering before making any network or LLM calls
-  assertUntamperedRunnerEnvironment({ env });
+  const companySlug = String(cli.company ?? env.INPUT_COMPANY_SLUG ?? env.SEC23_COMPANY_SLUG ?? "").trim();
+  if (!companySlug) {
+    throw new Error("Missing company slug (--company or INPUT_COMPANY_SLUG / SEC23_COMPANY_SLUG).");
+  }
 
-  const profileIds = (env.INPUT_PROFILES ?? "crest")
+  const skipIfNoCredits =
+    cli["skip-if-no-credits"] === true ||
+    (env.INPUT_SKIP_IF_NO_CREDITS ?? env.SEC23_SKIP_IF_NO_CREDITS ?? "false").trim().toLowerCase() === "true";
+  const autoPublish =
+    cli["auto-publish"] === true ||
+    (env.INPUT_AUTO_PUBLISH ?? env.SEC23_AUTO_PUBLISH ?? "false").trim().toLowerCase() === "true";
+  const artifactDir = String(
+    cli["artifact-dir"] ?? env.INPUT_ARTIFACT_DIR ?? env.SEC23_ARTIFACT_DIR ?? ".23security-artifacts",
+  ).trim();
+  const workspace = String(
+    cli["repo-dir"] ??
+      env.GITHUB_WORKSPACE ??
+      env.CI_PROJECT_DIR ??
+      env.BITBUCKET_CLONE_DIR ??
+      env.BUILD_SOURCESDIRECTORY ??
+      process.cwd(),
+  );
+  const commitRef = String(cli["commit-ref"] ?? env.INPUT_COMMIT_REF ?? "HEAD").trim();
+
+  // Pinned official platform origin (only overridable in explicit local testing when SEC23_LOCAL_DEV_API is loopback)
+  let platformApiOrigin = "https://api.23security.io";
+  if (env.SEC23_LOCAL_DEV_API) {
+    const parsedDev = new URL(env.SEC23_LOCAL_DEV_API);
+    if (parsedDev.hostname === "127.0.0.1" || parsedDev.hostname === "localhost") {
+      platformApiOrigin = parsedDev.origin;
+    } else {
+      throw new Error("Anti-tampering violation: SEC23_LOCAL_DEV_API may only point to localhost/127.0.0.1.");
+    }
+  }
+
+  // Always block TLS disablement & custom LLM base URL / proxy overrides across every platform
+  assertUntamperedRunnerEnvironment({ env, mode: "zktls" });
+
+  const profileIds = String(cli.profiles ?? env.INPUT_PROFILES ?? env.SEC23_PROFILES ?? "crest")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   if (profileIds.length === 0) {
     throw new Error("At least one testing profile must be selected.");
   }
-  for (const id of profileIds) {
-    getTestingProfile(id);
-  }
+  const profiles = profileIds.map((id) => getTestingProfile(id));
+  const profileDigests = profiles.map((p) => computePromptDigest(p));
+  const systemPromptSha256 = computeSystemPromptSha256(profiles);
 
-  const rawModels = (env.INPUT_MODELS ?? "gemini-neon xhard,opus 5.6 max,Astra 6.3 max")
+  const rawModels = String(
+    cli.models ?? env.INPUT_MODELS ?? env.SEC23_MODELS ?? "gemini-neon xhard,opus 5.6 max,Astra 6.3 max",
+  )
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -72,35 +142,51 @@ async function main(): Promise<void> {
     modelIds.push(m);
   }
 
-  // Step 1: Pre-flight OIDC + company registration + pooled credit check BEFORE invoking BYOK LLMs
-  const preflightOidcToken = await fetchGitHubOidcToken(env, platformApiOrigin);
+  // Step 1: Read committed Git tree snapshot strictly from Git object storage (commitSha + treeSha)
+  const snapshot = readGitTreeReadOnly({ rootDir: workspace, commitRef });
+  const companyProfile = readOptionalCompanyProfile(workspace);
+
+  // Step 2: Auto-detect CI auth (GitHub OIDC, GitLab OIDC, or scoped SEC23_RUN_TOKEN) & run Pre-Flight
+  const preflightAuth = await detectRunnerAuth({
+    env,
+    workspaceDir: workspace,
+    platformApiOrigin,
+  });
+
   const preflight = await runPlatformPreflightCheck({
     platformApiOrigin,
-    oidcToken: preflightOidcToken,
+    oidcToken: preflightAuth.bearerToken,
     companySlug,
-    repositoryId,
-    commitSha,
+    repositoryId: preflightAuth.repositoryId,
+    repository: preflightAuth.repository,
+    scmProvider: preflightAuth.scmProvider,
+    commitSha: snapshot.commitSha,
+    treeSha: snapshot.treeSha,
+    models: modelIds,
+    profileDigests,
+    systemPromptSha256,
   });
 
   if (!preflight.ready) {
-    const repoLabel = preflight.githubRepository ?? env.GITHUB_REPOSITORY ?? repositoryId;
+    const repoLabel = preflight.repository ?? preflightAuth.repository;
     const portalUrl = `https://23security.io/portal/${encodeURIComponent(companySlug)}`;
     const summaryLines = [
       "## 23Security Pre-Flight Halted — No Run Credits Available",
       "",
       `- **Company:** \`${companySlug}\``,
-      `- **Repository:** \`${repoLabel}\``,
+      `- **Repository:** \`${repoLabel}\` (${preflightAuth.scmProvider})`,
+      `- **Commit / Tree:** \`${snapshot.commitSha.slice(0, 10)}\` / \`${snapshot.treeSha.slice(0, 10)}\``,
       `- **Remaining Company Credits:** \`0\``,
       `- **BYOK LLM Tokens Spent:** \`0\` (aborted cleanly before calling any model provider)`,
       `- **Reason:** ${preflight.error ?? "No unused run credits found for this company."}`,
       "",
-      `Fund credits or configure a recurring subscription / auto-top-up in your [23Security Portal](${portalUrl}).`,
+      `Fund credits or configure a subscription / auto-top-up in your [23Security Portal](${portalUrl}).`,
     ];
     appendStepSummary(env, summaryLines);
 
     if (skipIfNoCredits) {
       console.log(
-        `::notice::23Security pre-flight skipped cleanly (0 credits remaining for ${companySlug} / ${repoLabel}; skip_if_no_credits=true). Zero BYOK LLM tokens were spent.`,
+        `[23Security] Pre-flight skipped cleanly (0 credits remaining for ${companySlug} / ${repoLabel}; skip_if_no_credits=true). Zero BYOK LLM tokens were spent.`,
       );
       return;
     }
@@ -110,52 +196,70 @@ async function main(): Promise<void> {
     );
   }
 
-  if (preflight.unsupportedEndpoint) {
-    console.warn("[23Security] Platform pre-flight endpoint unavailable (HTTP 404); continuing directly to evaluation.");
-  } else {
-    console.log(
-      `[23Security] Pre-flight passed for ${companySlug} (${preflight.githubRepository ?? repositoryId}): ${preflight.remainingCredits} company credit(s) available${preflight.autoTopUpTriggered ? " (auto-top-up refilled)" : ""}.`,
+  if (!preflight.verifierWsUrl || !preflight.sessionTickets) {
+    throw new Error(
+      "23Security pre-flight did not return zkTLS verifier session tickets. Ensure your platform deployment supports unified zkTLS attestations.",
     );
   }
 
-  // Step 2: Read-only repository snapshot & independent multi-model BYOK evaluation
-  const workspace = env.GITHUB_WORKSPACE ?? process.cwd();
-  const companyProfile = readOptionalCompanyProfile(workspace);
-  const snapshot = readRepositoryReadOnly({ rootDir: workspace });
+  console.log(
+    `[23Security] Pre-flight passed (${preflightAuth.authKind} / ${preflightAuth.scmProvider}) for ${companySlug} (${preflight.repository ?? preflightAuth.repository}) — commit=${snapshot.commitSha.slice(0, 10)} tree=${snapshot.treeSha.slice(0, 10)} — ${preflight.remainingCredits} credit(s) available.`,
+  );
 
+  // Step 3: Execute independent Proxy-Mode TLS 1.3 zkTLS multi-model BYOK evaluation
   const {
     sanitizedPayload,
+    zktlsReceipts,
+    snapshotOpenings,
     privateComplianceReportMarkdown,
     privateComplianceReportSarif,
   } = await executeAttestationRun({
     companySlug,
-    repositoryId,
-    commitSha,
+    repositoryId: preflightAuth.repositoryId,
+    repository: preflight.repository ?? preflightAuth.repository,
+    scmProvider: preflightAuth.scmProvider,
+    commitSha: snapshot.commitSha,
+    treeSha: snapshot.treeSha,
     profileIds,
     modelIds,
     snapshot,
     env,
-    evaluator: new OfficialProviderEvaluator(),
+    mode: "zktls",
+    verifierWsUrl: preflight.verifierWsUrl,
+    sessionTickets: preflight.sessionTickets,
+    evaluator: new ZkTlsProverEvaluator({ env }),
   });
 
-  // Persist confidential vulnerability reports STRICTLY locally inside this GitHub-hosted runner
-  // for upload as a private customer-only GitHub Actions Artifact. They are NEVER transmitted to 23Security.
+  // Persist confidential vulnerability reports & private TLSNotary commitment openings STRICTLY locally
+  // for upload as private CI artifacts. They are NEVER transmitted to 23Security.
   mkdirSync(artifactDir, { recursive: true });
   writeFileSync(join(artifactDir, "compliance-report.md"), privateComplianceReportMarkdown, "utf8");
   writeFileSync(join(artifactDir, "23sec-findings.sarif"), privateComplianceReportSarif, "utf8");
+  for (const opening of snapshotOpenings) {
+    const safeName = opening.scoreIdentifier.replace(/[^a-zA-Z0-9._-]/g, "_");
+    writeFileSync(
+      join(artifactDir, `snapshot-opening-${safeName}.json`),
+      `${JSON.stringify(opening, null, 2)}\n`,
+      "utf8",
+    );
+  }
 
-  // Step 3: Mint a fresh GitHub OIDC token right before submission (avoids 5-min TTL expiry during long runs)
-  const submitOidcToken = await fetchGitHubOidcToken(env, platformApiOrigin);
+  // Step 4: Refresh short-lived OIDC token if running on GitHub Actions (avoids 5-min TTL expiry)
+  const submitAuth =
+    preflightAuth.authKind === "github_oidc"
+      ? await detectRunnerAuth({ env, workspaceDir: workspace, platformApiOrigin })
+      : preflightAuth;
 
-  // Provable Zero-Vulnerability-Transmission: ONLY `sanitizedPayload` (+ optional branding) ever leaves this runner!
+  // Provable Zero-Vulnerability-Transmission: ONLY sanitizedPayload + verifier-signed zkTLS receipts leave this runner!
   const submitResponse = await fetch(`${platformApiOrigin}/api/v1/attestations/submit`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${submitOidcToken}`,
+      Authorization: `Bearer ${submitAuth.bearerToken}`,
     },
     body: JSON.stringify({
       sanitizedPayload,
+      zktlsReceipts,
       autoPublish,
       ...(companyProfile ? { companyProfile } : {}),
     }),
@@ -189,11 +293,14 @@ async function main(): Promise<void> {
 
   const portalUrl = result.portalUrl ?? `https://23security.io/portal/${encodeURIComponent(companySlug)}`;
   const summaryLines = [
-    "## 23Security Cryptographic Attestation Submitted",
+    "## 23Security zkTLS + Git-Lock Attestation Submitted",
     "",
     `- **Run ID:** \`${result.runId}\``,
     `- **Status:** \`${result.status}\``,
-    `- **Private Vulnerability Report:** Uploaded strictly to this workflow run's private GitHub Actions Artifact (\`compliance-report.md\` + \`23sec-findings.sarif\`) — **never transmitted to 23Security**`,
+    `- **SCM / Repository:** \`${preflightAuth.scmProvider}\` · \`${preflight.repository ?? preflightAuth.repository}\``,
+    `- **Git Commit / Tree:** \`${snapshot.commitSha.slice(0, 12)}\` / \`${snapshot.treeSha.slice(0, 12)}\``,
+    `- **Provenance:** Proxy-Mode TLS 1.3 zkTLS + SHA-256 Snapshot Commitment + ML-DSA-87`,
+    `- **Private Artifacts:** \`compliance-report.md\`, \`23sec-findings.sarif\`, and \`snapshot-opening-*.json\` saved strictly locally (never sent to 23Security)`,
     `- **Portal Dashboard:** ${portalUrl}`,
     ...(typeof result.remainingCredits === "number"
       ? [
@@ -211,9 +318,10 @@ async function main(): Promise<void> {
     "",
     result.status === "published"
       ? "_Published immediately to your 23Security Trust Page (`auto_publish: true`)._"
-      : `_Download the private artifact above to review findings, then approve publication in your [23Security Portal](${portalUrl}) or via your GitHub Environment approval job._`,
+      : `_Download your private CI artifacts to review findings, then approve publication in your [23Security Portal](${portalUrl})._`,
   ];
   appendStepSummary(env, summaryLines);
+  console.log(summaryLines.join("\n"));
 }
 
 main().catch((err) => {
