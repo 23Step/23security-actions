@@ -172,7 +172,7 @@ function roundRobinByDirectoryGroup(items: readonly GitCandidate[]): GitCandidat
 }
 
 function runGitText(cwd: string, args: string[]): string {
-  return execFileSync("git", args, {
+  return execFileSync("git", ["-c", "safe.directory=*", ...args], {
     cwd,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -240,8 +240,8 @@ export function computeBlindedCommitment(
  * GitHub, GitLab, Bitbucket, Azure DevOps, Gitea, and self-hosted Git.
  */
 export function readGitTreeReadOnly(options: GitSnapshotOptions): GitRepoSnapshot {
-  const maxFileBytes = options.maxFileBytes ?? 96 * 1024;
-  const maxTotalBytes = options.maxTotalBytes ?? 900 * 1024;
+  const maxFileBytes = options.maxFileBytes ?? 48 * 1024;
+  const maxTotalBytes = options.maxTotalBytes ?? 256 * 1024;
   const maxFiles = options.maxFiles ?? 400;
   const commitRef = options.commitRef ?? "HEAD";
 
@@ -255,7 +255,7 @@ export function readGitTreeReadOnly(options: GitSnapshotOptions): GitRepoSnapsho
     throw new Error(`Invalid Git tree SHA resolved for "${commitSha}": "${treeSha}"`);
   }
 
-  const lsTreeRaw = execFileSync("git", ["ls-tree", "-r", "-z", "--long", commitSha], {
+  const lsTreeRaw = execFileSync("git", ["-c", "safe.directory=*", "ls-tree", "-r", "-z", "--long", commitSha], {
     cwd: options.rootDir,
     maxBuffer: 128 * 1024 * 1024,
     stdio: ["ignore", "pipe", "pipe"],
@@ -355,7 +355,7 @@ export function readGitTreeReadOnly(options: GitSnapshotOptions): GitRepoSnapsho
 
   if (selectedCandidates.length > 0) {
     const batchInput = `${selectedCandidates.map((c) => c.blobSha).join("\n")}\n`;
-    const batchRes = spawnSync("git", ["cat-file", "--batch"], {
+    const batchRes = spawnSync("git", ["-c", "safe.directory=*", "cat-file", "--batch"], {
       cwd: options.rootDir,
       input: batchInput,
       maxBuffer: 256 * 1024 * 1024,
@@ -455,7 +455,7 @@ export function verifyGitRepositoryAgainstOpening(params: {
   }
 
   if (commitExists && params.branch) {
-    const anc = spawnSync("git", ["merge-base", "--is-ancestor", params.commitSha, params.branch], {
+    const anc = spawnSync("git", ["-c", "safe.directory=*", "merge-base", "--is-ancestor", params.commitSha, params.branch], {
       cwd: params.repoDir,
       stdio: "ignore",
     });
