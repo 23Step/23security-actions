@@ -97,7 +97,8 @@ export const GitLockMetadataSchema = z
 export const SanitizedRunPayloadSchema = z
   .object({
     schemaVersion: z.enum(["23sec.run.v1", "23sec.run.v2"]),
-    attestationMode: z.enum(["zktls_git_lock", "github_oidc_v1"]).optional(),
+    attestationMode: z.enum(["zktls_git_lock", "github_oidc_v1", "dry_run"]).optional(),
+    dryRun: z.boolean().optional(),
     scmProvider: z.enum(["github", "gitlab", "bitbucket", "azure_devops", "git"]).optional(),
     repository: z.string().min(1).max(240).optional(),
     companySlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),

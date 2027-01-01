@@ -19,6 +19,7 @@
     SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
     SEC23_AUTO_PUBLISH: "false"
     SEC23_SKIP_IF_NO_CREDITS: "false"
+    SEC23_DRY_RUN: "false"
     SEC23_ARTIFACT_DIR: ".23security-artifacts"
   id_tokens:
     SEC23_OIDC_TOKEN:

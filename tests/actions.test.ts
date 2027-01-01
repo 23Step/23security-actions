@@ -26,6 +26,7 @@ import {
   type SignedZkTlsReceipt,
 } from "../src/zktls.js";
 import {
+  DryRunNoOpEvaluator,
   executeAttestationRun,
   ModelEvaluator,
   OfficialProviderEvaluator,
@@ -1060,6 +1061,100 @@ describe("23security-actions core security guarantees", () => {
       const spoofedRes = await verifySignedAttestationBundle(spoofed, jwks, { requirePqc: true });
       expect(spoofedRes.valid).toBe(false);
       expect(spoofedRes.checks.zktlsVerified).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports dry_run mode with zero BYOK API keys, zero zkTLS/LLM calls, and deterministic 0-token output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-dry-run-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+      execFileSync("git", ["config", "user.email", "ci@acme.example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "CI Bot"], { cwd: dir });
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "server.ts"), "export const ok = true;\n");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+
+      const snapshot = readGitTreeReadOnly({ rootDir: dir });
+
+      // Preflight sends dryRun: true and succeeds without zkTLS session tickets
+      let capturedPreflightBody: Record<string, unknown> | null = null;
+      const preflight = await runPlatformPreflightCheck({
+        platformApiOrigin: "https://api.23security.io",
+        oidcToken: "23sec_rt_test_token",
+        companySlug: "acme-dry",
+        repositoryId: "github.com/acme/api",
+        repository: "acme/api",
+        scmProvider: "github",
+        commitSha: snapshot.commitSha,
+        treeSha: snapshot.treeSha,
+        models: ["gemini-neon xhard", "opus 5.6 max"],
+        dryRun: true,
+        fetchImpl: async (_url, init) => {
+          capturedPreflightBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          return new Response(
+            JSON.stringify({
+              ready: true,
+              dryRun: true,
+              entitlementSource: "dry_run",
+              companySlug: "acme-dry",
+              repository: "acme/api",
+              remainingCredits: 0,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        },
+      });
+      expect(capturedPreflightBody?.dryRun).toBe(true);
+      expect(preflight.ready).toBe(true);
+      expect(preflight.dryRun).toBe(true);
+      expect(preflight.entitlementSource).toBe("dry_run");
+      expect(preflight.sessionTickets).toBeUndefined();
+
+      // Execute dry-run attestation without any BYOK keys or zkTLS evaluator
+      const noop = new DryRunNoOpEvaluator();
+      const spyEval = vi.spyOn(noop, "evaluate");
+      const output = await executeAttestationRun({
+        companySlug: "acme-dry",
+        repositoryId: "123456",
+        repository: "acme/api",
+        scmProvider: "github",
+        commitSha: snapshot.commitSha,
+        treeSha: snapshot.treeSha,
+        profileIds: ["crest", "soc2-type2"],
+        modelIds: ["gemini-neon xhard", "opus 5.6 max"],
+        snapshot,
+        env: {}, // zero BYOK API keys, zero GitHub-hosted env required
+        dryRun: true,
+        evaluator: noop,
+      });
+
+      expect(spyEval).not.toHaveBeenCalled(); // executeAttestationRun forces internal DryRunNoOpEvaluator
+      expect(output.zktlsReceipts).toEqual([]);
+      expect(output.snapshotOpenings).toEqual([]);
+      expect(output.sanitizedPayload.schemaVersion).toBe("23sec.run.v2");
+      expect(output.sanitizedPayload.attestationMode).toBe("dry_run");
+      expect(output.sanitizedPayload.dryRun).toBe(true);
+      expect(output.sanitizedPayload.treeSha).toBe(snapshot.treeSha);
+      expect(output.sanitizedPayload.scopeStats.filesAnalyzed).toBe(1);
+      expect(output.sanitizedPayload.modelResults).toHaveLength(2);
+      for (const m of output.sanitizedPayload.modelResults) {
+        expect(m.score).toBe(0);
+        expect(m.grade).toBe("F");
+        expect(m.domainCoverageScore).toBe(0);
+        expect(m.tokenUsage).toEqual({ inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+        expect(m.severityCounts).toEqual({ critical: 0, high: 0, medium: 0, low: 0, info: 0 });
+      }
+      expect(output.privateComplianceReportMarkdown).toContain("DRY RUN — AI EVALUATION & ZKTLS SKIPPED");
+      const sarif = JSON.parse(output.privateComplianceReportSarif) as {
+        runs: Array<{ properties?: { dryRun?: boolean; aiEvaluationSkipped?: boolean }; results: unknown[] }>;
+      };
+      expect(sarif.runs).toHaveLength(2);
+      expect(sarif.runs[0]?.properties?.dryRun).toBe(true);
+      expect(sarif.runs[0]?.properties?.aiEvaluationSkipped).toBe(true);
+      expect(sarif.runs[0]?.results).toEqual([]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
