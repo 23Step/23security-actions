@@ -818,7 +818,23 @@ describe("23security-actions core security guarantees", () => {
     expect(glAuth.repository).toBe("gitlab.com/acme/security/subteam/payments");
     expect(glAuth.repositoryId).toBe("424242");
 
-    // Bitbucket Pipelines run-token auto-detection (UUID repo ID)
+    // Bitbucket Pipelines zero-secret OIDC auto-detection (BITBUCKET_STEP_OIDC_TOKEN)
+    const bbOidcAuth = await detectRunnerAuth({
+      env: {
+        BITBUCKET_BUILD_NUMBER: "89",
+        BITBUCKET_REPO_FULL_NAME: "acme-ws/payments",
+        BITBUCKET_REPO_UUID: "{550E8400-E29B-41D4-A716-446655440000}",
+        BITBUCKET_STEP_OIDC_TOKEN: "bitbucket.oidc.jwt",
+      },
+      workspaceDir: process.cwd(),
+      platformApiOrigin: "https://api.23security.io",
+    });
+    expect(bbOidcAuth.authKind).toBe("bitbucket_oidc");
+    expect(bbOidcAuth.scmProvider).toBe("bitbucket");
+    expect(bbOidcAuth.repository).toBe("bitbucket.org/acme-ws/payments");
+    expect(bbOidcAuth.repositoryId).toBe("550e8400-e29b-41d4-a716-446655440000");
+
+    // Bitbucket Pipelines run-token fallback when OIDC is not enabled
     const bbAuth = await detectRunnerAuth({
       env: {
         BITBUCKET_BUILD_NUMBER: "88",

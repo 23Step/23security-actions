@@ -59,7 +59,7 @@ export type SignedZkTlsReceipt = z.infer<typeof SignedZkTlsReceiptSchema>;
 export type ScmProvider = "github" | "gitlab" | "bitbucket" | "azure_devops" | "git";
 
 export interface DetectedRunnerAuth {
-  authKind: "github_oidc" | "gitlab_oidc" | "run_token";
+  authKind: "github_oidc" | "gitlab_oidc" | "bitbucket_oidc" | "run_token";
   bearerToken: string;
   scmProvider: ScmProvider;
   repository: string;
@@ -152,7 +152,28 @@ export async function detectRunnerAuth(params: {
     };
   }
 
-  // 3. Universal Scoped Company Run Token (Bitbucket, Azure DevOps, Jenkins, self-hosted Git, local CLI)
+  // 3. Bitbucket Pipelines OIDC (`oidc: true` -> `BITBUCKET_STEP_OIDC_TOKEN`, zero-secret cryptographic repo binding)
+  if (env.BITBUCKET_STEP_OIDC_TOKEN?.trim()) {
+    const detected = detectGitOriginRepository(workspaceDir);
+    const fullName = (env.BITBUCKET_REPO_FULL_NAME ?? "").trim().toLowerCase();
+    const repository = fullName
+      ? `bitbucket.org/${fullName}`
+      : (env.INPUT_REPOSITORY ?? "").trim().toLowerCase() || detected.repository;
+    const rawUuid = (env.BITBUCKET_REPO_UUID ?? env.INPUT_REPOSITORY_ID ?? repository)
+      .trim()
+      .replace(/[{}]/g, "")
+      .toLowerCase();
+    return {
+      authKind: "bitbucket_oidc",
+      bearerToken: env.BITBUCKET_STEP_OIDC_TOKEN.trim(),
+      scmProvider: "bitbucket",
+      repository,
+      repositoryId: rawUuid,
+      runnerEnvironment: env.RUNNER_ENVIRONMENT ?? "bitbucket-pipelines",
+    };
+  }
+
+  // 4. Universal Scoped Company Run Token (Azure DevOps, Jenkins, GitLab Self-Managed, GHES, self-hosted Git, local CLI)
   const runToken = (env.SEC23_RUN_TOKEN ?? env.INPUT_RUN_TOKEN ?? "").trim();
   if (runToken) {
     const detected = detectGitOriginRepository(workspaceDir);
