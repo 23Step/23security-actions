@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { webcrypto } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   APPROVED_MODEL_IDS,
   assertUntamperedRunnerEnvironment,
@@ -13,7 +13,7 @@ import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
 import { compute23SecScore } from "../src/scoring.js";
 import { validateSanitizedRunPayload } from "../src/sanitizer.js";
 import { readRepositoryReadOnly } from "../src/repo-reader.js";
-import { executeAttestationRun, ModelEvaluator } from "../src/runner/engine.js";
+import { executeAttestationRun, ModelEvaluator, OfficialProviderEvaluator } from "../src/runner/engine.js";
 import {
   canonicalJson,
   SignedAttestationBundle,
@@ -145,7 +145,9 @@ describe("23security-actions core security guarantees", () => {
     const dir = mkdtempSync(join(tmpdir(), "23sec-repo-"));
     try {
       mkdirSync(join(dir, "src"));
+      mkdirSync(join(dir, ".23security-runner"));
       writeFileSync(join(dir, "src", "app.ts"), "export const ok = true;\n");
+      writeFileSync(join(dir, ".23security-runner", "internal.ts"), "export const runner = true;\n");
       writeFileSync(join(dir, ".env"), "STRIPE_SECRET_KEY=sk_live_secret\n");
       writeFileSync(join(dir, "server.key"), "-----BEGIN PRIVATE KEY-----\n");
 
@@ -353,5 +355,158 @@ describe("23security-actions core security guarantees", () => {
     const strictPqc = await verifySignedAttestationBundle(bundle, jwks, { requirePqc: true });
     expect(strictPqc.valid).toBe(false);
     expect(strictPqc.errors.join(" ")).toContain("--require-pqc");
+  });
+
+  it("calls Anthropic 2026-10-21 with claude-opus-5-6, effort max, streaming JSON schema, and parses SSE thinking+text streams", async () => {
+    const capturedRequests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const evalJson = JSON.stringify({
+      severityCounts: { critical: 0, high: 0, medium: 1, low: 2, info: 1 },
+      domainCoverageScore: 96,
+      privateFindings: [
+        {
+          id: "CREST-001",
+          severity: "medium",
+          domain: "Session Management",
+          title: "Missing idle session timeout",
+          location: "src/session.ts:12",
+          description: "Session lacks idle expiration window.",
+          remediation: "Enforce 15-minute idle expiration.",
+        },
+      ],
+    });
+    const half = Math.floor(evalJson.length / 2);
+    const ssePayload = [
+      `event: message_start\ndata: ${JSON.stringify({ type: "message_start", message: { usage: { input_tokens: 42000, output_tokens: 10 } } })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "thinking_delta", thinking: "Auditing CREST controls..." } })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: evalJson.slice(0, half) } })}\n\n`,
+      `event: content_block_delta\ndata: ${JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: evalJson.slice(half) } })}\n\n`,
+      `event: message_delta\ndata: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1850 } })}\n\n`,
+      `event: message_stop\ndata: ${JSON.stringify({ type: "message_stop" })}\n\n`,
+    ].join("");
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      capturedRequests.push({
+        url: String(input),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      });
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(ssePayload));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    });
+
+    try {
+      const evaluator = new OfficialProviderEvaluator();
+      const result = await evaluator.evaluate({
+        model: getApprovedModelSpec("opus 5.6 max"),
+        profiles: [TESTING_PROFILES[0]],
+        snapshot: {
+          filesAnalyzed: 1,
+          totalBytesAnalyzed: 24,
+          skippedSecretFiles: 0,
+          skippedBinaryOrLargeFiles: 0,
+          entries: [{ relativePath: "src/session.ts", bytes: 24, content: "export const ok = true;\n" }],
+        },
+        apiKey: "  sk-ant-test-key \n",
+      });
+
+      expect(capturedRequests).toHaveLength(1);
+      const req = capturedRequests[0]!;
+      expect(req.url).toBe("https://api.anthropic.com/v1/messages");
+      expect(req.headers["anthropic-version"]).toBe("2026-10-21");
+      expect(req.headers["x-api-key"]).toBe("sk-ant-test-key");
+      expect(req.body.model).toBe("claude-opus-5-6");
+      expect(req.body.stream).toBe(true);
+      expect(req.body.temperature).toBeUndefined();
+      const outputConfig = req.body.output_config as { effort?: string; format?: { type?: string; schema?: unknown } };
+      expect(outputConfig.effort).toBe("max");
+      expect(outputConfig.format?.type).toBe("json_schema");
+      const schemaStr = JSON.stringify(outputConfig.format?.schema);
+      expect(schemaStr).not.toContain('"minimum"');
+      expect(schemaStr).not.toContain('"maximum"');
+      expect(schemaStr).toContain('"additionalProperties":false');
+
+      expect(result.domainCoverageScore).toBe(96);
+      expect(result.severityCounts).toEqual({ critical: 0, high: 0, medium: 1, low: 2, info: 1 });
+      expect(result.tokenUsage).toEqual({ inputTokens: 42000, outputTokens: 1850, totalTokens: 43850 });
+      expect(result.privateFindings).toHaveLength(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("extracts text blocks after thinking blocks in non-streaming Anthropic responses and surfaces safe HTTP error details", async () => {
+    const evaluator = new OfficialProviderEvaluator();
+    const spec = getApprovedModelSpec("opus 5.6 max");
+    const snap = {
+      filesAnalyzed: 1,
+      totalBytesAnalyzed: 24,
+      skippedSecretFiles: 0,
+      skippedBinaryOrLargeFiles: 0,
+      entries: [{ relativePath: "src/index.ts", bytes: 24, content: "export const ok = true;\n" }],
+    };
+
+    const jsonSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          content: [
+            { type: "thinking", thinking: "Internal reasoning" },
+            {
+              type: "text",
+              text: JSON.stringify({
+                severityCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+                domainCoverageScore: 100,
+                privateFindings: [],
+              }),
+            },
+          ],
+          usage: { input_tokens: 1000, output_tokens: 200 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    try {
+      const okRes = await evaluator.evaluate({
+        model: spec,
+        profiles: [TESTING_PROFILES[0]],
+        snapshot: snap,
+        apiKey: "sk-ant-test-key",
+      });
+      expect(okRes.domainCoverageScore).toBe(100);
+      expect(okRes.tokenUsage.totalTokens).toBe(1200);
+    } finally {
+      jsonSpy.mockRestore();
+    }
+
+    const errSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          type: "error",
+          error: { type: "invalid_request_error", message: "model: invalid model identifier" },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      ),
+    );
+
+    try {
+      await expect(
+        evaluator.evaluate({
+          model: spec,
+          profiles: [TESTING_PROFILES[0]],
+          snapshot: snap,
+          apiKey: "sk-ant-test-key",
+        }),
+      ).rejects.toThrow(/invalid_request_error - model: invalid model identifier/);
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

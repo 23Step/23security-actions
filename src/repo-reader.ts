@@ -17,6 +17,7 @@ export interface RepoSnapshot {
 
 const IGNORED_DIRS = new Set([
   ".git",
+  ".23security-runner",
   "node_modules",
   "dist",
   "build",

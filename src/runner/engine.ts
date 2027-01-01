@@ -53,6 +53,49 @@ export interface ModelEvaluator {
   }): Promise<ModelRawEvaluation>;
 }
 
+const ANTHROPIC_API_VERSION = "2026-10-21";
+
+const ANTHROPIC_EVALUATION_JSON_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["severityCounts", "domainCoverageScore", "privateFindings"],
+  properties: {
+    severityCounts: {
+      type: "object",
+      additionalProperties: false,
+      required: ["critical", "high", "medium", "low", "info"],
+      properties: {
+        critical: { type: "integer", description: "Non-negative integer count of critical severity findings." },
+        high: { type: "integer", description: "Non-negative integer count of high severity findings." },
+        medium: { type: "integer", description: "Non-negative integer count of medium severity findings." },
+        low: { type: "integer", description: "Non-negative integer count of low severity findings." },
+        info: { type: "integer", description: "Non-negative integer count of informational findings." },
+      },
+    },
+    domainCoverageScore: {
+      type: "integer",
+      description: "Overall methodology control coverage percentage as an integer between 0 and 100 inclusive.",
+    },
+    privateFindings: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "severity", "domain", "title", "location", "description", "remediation"],
+        properties: {
+          id: { type: "string" },
+          severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+          domain: { type: "string" },
+          title: { type: "string" },
+          location: { type: "string" },
+          description: { type: "string" },
+          remediation: { type: "string" },
+        },
+      },
+    },
+  },
+} as const;
+
 /**
  * Production evaluator calling ONLY pinned official LLM provider origins.
  * Custom base URL overrides are rejected before this class is ever invoked.
@@ -65,7 +108,8 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
     apiKey: string;
   }): Promise<ModelRawEvaluation> {
     const { model, profiles, snapshot, apiKey } = params;
-    if (!apiKey || apiKey.trim().length === 0) {
+    const trimmedApiKey = apiKey?.trim() ?? "";
+    if (trimmedApiKey.length === 0) {
       throw new Error(`Missing BYOK API key environment variable "${model.apiKeyEnvVar}" for "${model.modelId}".`);
     }
 
@@ -82,7 +126,9 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
       `Repository read-only snapshot (${snapshot.filesAnalyzed} files, ${snapshot.totalBytesAnalyzed} bytes):`,
       ...snapshot.entries.map((e) => `--- FILE: ${e.relativePath} ---\n${e.content}`),
       "",
-      "Return ONLY valid JSON matching { severityCounts, domainCoverageScore, privateFindings }.",
+      "Return ONLY valid JSON matching this exact structure (no markdown fences or commentary):",
+      '{"severityCounts":{"critical":0,"high":0,"medium":0,"low":0,"info":0},"domainCoverageScore":95,"privateFindings":[{"id":"F-001","severity":"critical|high|medium|low|info","domain":"Control Domain","title":"Short title","location":"path/to/file:line","description":"Concise security analysis","remediation":"Concrete remediation"}]}',
+      "Ensure severityCounts counts match privateFindings accurately and domainCoverageScore is an integer from 0 to 100.",
     ].join("\n");
 
     let response: Response;
@@ -91,7 +137,7 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
+          "x-goog-api-key": trimmedApiKey,
         },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -100,18 +146,29 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
         }),
       });
     } else if (model.provider === "anthropic") {
+      const outputConfig: Record<string, unknown> = {
+        format: {
+          type: "json_schema",
+          schema: ANTHROPIC_EVALUATION_JSON_SCHEMA,
+        },
+      };
+      if (model.providerEffort) {
+        outputConfig.effort = model.providerEffort;
+      }
+
       response = await fetch(endpoint.toString(), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-api-key": apiKey,
-          "anthropic-version": "2025-01-01",
+          "x-api-key": trimmedApiKey,
+          "anthropic-version": ANTHROPIC_API_VERSION,
         },
         body: JSON.stringify({
-          model: model.modelId,
-          max_tokens: 8192,
-          temperature: 0,
+          model: model.providerModelId,
+          max_tokens: 32768,
+          stream: true,
           system: systemPrompt,
+          output_config: outputConfig,
           messages: [{ role: "user", content: assessmentPrompt }],
         }),
       });
@@ -120,10 +177,10 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${apiKey}`,
+          Authorization: `Bearer ${trimmedApiKey}`,
         },
         body: JSON.stringify({
-          model: model.modelId,
+          model: model.providerModelId,
           temperature: 0,
           instructions: systemPrompt,
           input: assessmentPrompt,
@@ -132,13 +189,27 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
     }
 
     if (!response.ok) {
-      throw new Error(`Provider "${model.provider}" returned HTTP ${response.status} for model "${model.modelId}".`);
+      const safeDetail = await extractSafeProviderError(response);
+      throw new Error(
+        `Provider "${model.provider}" returned HTTP ${response.status} for model "${model.modelId}"${safeDetail ? `: ${safeDetail}` : "."}`,
+      );
     }
 
-    const body = (await response.json()) as Record<string, unknown>;
-    const rawText = extractProviderText(model.provider, body);
-    const parsedJson = JSON.parse(rawText) as Record<string, unknown>;
-    const usage = extractTokenUsage(model.provider, body, assessmentPrompt.length, rawText.length);
+    let rawText: string;
+    let usage: { inputTokens: number; outputTokens: number; totalTokens: number };
+
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (model.provider === "anthropic" && contentType.includes("text/event-stream")) {
+      const streamed = await readAnthropicEventStream(response);
+      rawText = streamed.text;
+      usage = streamed.usage ?? approximateTokenUsage(assessmentPrompt.length, rawText.length);
+    } else {
+      const body = (await response.json()) as Record<string, unknown>;
+      rawText = extractProviderText(model.provider, body);
+      usage = extractTokenUsage(model.provider, body, assessmentPrompt.length, rawText.length);
+    }
+
+    const parsedJson = parseProviderJson(rawText);
 
     return ModelRawEvaluationSchema.parse({
       severityCounts: parsedJson.severityCounts,
@@ -149,6 +220,164 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
   }
 }
 
+async function extractSafeProviderError(response: Response): Promise<string> {
+  try {
+    const text = (await response.text()).trim();
+    if (!text) return "";
+    try {
+      const parsed = JSON.parse(text) as {
+        error?: { type?: unknown; message?: unknown; status?: unknown };
+        message?: unknown;
+      };
+      const errType = typeof parsed.error?.type === "string"
+        ? parsed.error.type
+        : typeof parsed.error?.status === "string"
+          ? parsed.error.status
+          : "";
+      const errMsg = typeof parsed.error?.message === "string"
+        ? parsed.error.message
+        : typeof parsed.message === "string"
+          ? parsed.message
+          : "";
+      const combined = [errType, errMsg].filter(Boolean).join(" - ").replace(/\s+/g, " ").trim();
+      if (combined) return combined.slice(0, 300);
+    } catch {
+      // Non-JSON error response; return sanitized snippet
+    }
+    return text.replace(/\s+/g, " ").slice(0, 200);
+  } catch {
+    return "";
+  }
+}
+
+interface StreamedAnthropicResult {
+  text: string;
+  usage: { inputTokens: number; outputTokens: number; totalTokens: number } | null;
+}
+
+async function readAnthropicEventStream(response: Response): Promise<StreamedAnthropicResult> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error('Anthropic streaming response did not include a readable body.');
+  }
+
+  const decoder = new TextDecoder("utf-8");
+  let buffer = "";
+  const textChunks: string[] = [];
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let stopReason: string | undefined;
+
+  const processLine = (rawLine: string): void => {
+    const line = rawLine.trim();
+    if (!line.startsWith("data:")) return;
+    const dataStr = line.slice("data:".length).trim();
+    if (!dataStr || dataStr === "[DONE]") return;
+
+    const event = JSON.parse(dataStr) as {
+      type?: string;
+      message?: {
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_creation_input_tokens?: number;
+          cache_read_input_tokens?: number;
+        };
+      };
+      delta?: {
+        type?: string;
+        text?: string;
+        stop_reason?: string;
+      };
+      usage?: {
+        input_tokens?: number;
+        output_tokens?: number;
+      };
+      error?: {
+        type?: string;
+        message?: string;
+      };
+    };
+
+    if (event.type === "error") {
+      const errType = event.error?.type ?? "stream_error";
+      const errMsg = event.error?.message ?? "Unknown Anthropic stream error";
+      throw new Error(`Provider "anthropic" stream error (${errType}): ${errMsg}`);
+    }
+
+    if (event.type === "message_start" && event.message?.usage) {
+      const u = event.message.usage;
+      if (typeof u.input_tokens === "number") {
+        inputTokens =
+          u.input_tokens +
+          (typeof u.cache_creation_input_tokens === "number" ? u.cache_creation_input_tokens : 0) +
+          (typeof u.cache_read_input_tokens === "number" ? u.cache_read_input_tokens : 0);
+      }
+      if (typeof u.output_tokens === "number") {
+        outputTokens = u.output_tokens;
+      }
+    } else if (event.type === "content_block_delta" && event.delta?.type === "text_delta" && typeof event.delta.text === "string") {
+      textChunks.push(event.delta.text);
+    } else if (event.type === "message_delta") {
+      if (typeof event.delta?.stop_reason === "string") {
+        stopReason = event.delta.stop_reason;
+      }
+      if (typeof event.usage?.input_tokens === "number") {
+        inputTokens = event.usage.input_tokens;
+      }
+      if (typeof event.usage?.output_tokens === "number") {
+        outputTokens = event.usage.output_tokens;
+      }
+    }
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (value) {
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        processLine(line);
+      }
+    }
+    if (done) {
+      buffer += decoder.decode();
+      if (buffer.trim().length > 0) {
+        for (const line of buffer.split(/\r?\n/)) {
+          processLine(line);
+        }
+      }
+      break;
+    }
+  }
+
+  if (stopReason === "schema_enforcement_failed") {
+    throw new Error('Provider "anthropic" stopped with "schema_enforcement_failed" while producing attestation JSON.');
+  }
+
+  const text = textChunks.join("").trim();
+  if (!text) {
+    throw new Error(
+      `Unable to extract structured JSON response from provider "anthropic" stream${stopReason ? ` (stop_reason=${stopReason})` : ""}.`,
+    );
+  }
+
+  const usage =
+    inputTokens !== undefined && outputTokens !== undefined
+      ? { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+      : null;
+
+  return { text, usage };
+}
+
+function parseProviderJson(rawText: string): Record<string, unknown> {
+  const trimmed = rawText.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+  return JSON.parse(candidate) as Record<string, unknown>;
+}
+
 function extractProviderText(provider: ApprovedModelSpec["provider"], body: Record<string, unknown>): string {
   if (provider === "google") {
     const candidates = body.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
@@ -156,13 +385,27 @@ function extractProviderText(provider: ApprovedModelSpec["provider"], body: Reco
     if (text) return text;
   }
   if (provider === "anthropic") {
-    const content = body.content as Array<{ text?: string }> | undefined;
-    const text = content?.[0]?.text;
-    if (text) return text;
+    if (body.stop_reason === "schema_enforcement_failed") {
+      throw new Error('Provider "anthropic" stopped with "schema_enforcement_failed" while producing attestation JSON.');
+    }
+    const content = body.content as Array<{ type?: string; text?: string }> | undefined;
+    const textBlock =
+      content?.find((block) => block.type === "text" && typeof block.text === "string" && block.text.trim().length > 0) ??
+      content?.find((block) => typeof block.text === "string" && block.text.trim().length > 0);
+    if (textBlock?.text) return textBlock.text;
   }
   const outputText = body.output_text;
   if (typeof outputText === "string") return outputText;
   throw new Error(`Unable to extract structured JSON response from provider "${provider}".`);
+}
+
+function approximateTokenUsage(
+  inputChars: number,
+  outputChars: number,
+): { inputTokens: number; outputTokens: number; totalTokens: number } {
+  const approxIn = Math.ceil(inputChars / 4);
+  const approxOut = Math.ceil(outputChars / 4);
+  return { inputTokens: approxIn, outputTokens: approxOut, totalTokens: approxIn + approxOut };
 }
 
 function extractTokenUsage(
@@ -181,17 +424,25 @@ function extractTokenUsage(
       };
     }
   }
-  const usage = body.usage as { input_tokens?: number; output_tokens?: number; total_tokens?: number } | undefined;
+  const usage = body.usage as {
+    input_tokens?: number;
+    output_tokens?: number;
+    total_tokens?: number;
+    cache_creation_input_tokens?: number;
+    cache_read_input_tokens?: number;
+  } | undefined;
   if (usage?.input_tokens !== undefined && usage?.output_tokens !== undefined) {
+    const totalInput =
+      usage.input_tokens +
+      (usage.cache_creation_input_tokens ?? 0) +
+      (usage.cache_read_input_tokens ?? 0);
     return {
-      inputTokens: usage.input_tokens,
+      inputTokens: totalInput,
       outputTokens: usage.output_tokens,
-      totalTokens: usage.total_tokens ?? usage.input_tokens + usage.output_tokens,
+      totalTokens: usage.total_tokens ?? totalInput + usage.output_tokens,
     };
   }
-  const approxIn = Math.ceil(inputChars / 4);
-  const approxOut = Math.ceil(outputChars / 4);
-  return { inputTokens: approxIn, outputTokens: approxOut, totalTokens: approxIn + approxOut };
+  return approximateTokenUsage(inputChars, outputChars);
 }
 
 export interface RunAttestationOptions {

@@ -10,8 +10,12 @@ export type ScoreIdentifier =
 
 export type ModelProvider = "google" | "anthropic" | "astra";
 
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
+
 export interface ApprovedModelSpec {
   readonly modelId: ApprovedModelId;
+  readonly providerModelId: string;
+  readonly providerEffort?: ReasoningEffort;
   readonly scoreIdentifier: ScoreIdentifier;
   readonly provider: ModelProvider;
   readonly displayName: string;
@@ -24,6 +28,7 @@ export interface ApprovedModelSpec {
 export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec>> = Object.freeze({
   "gemini-neon xhard": {
     modelId: "gemini-neon xhard",
+    providerModelId: "gemini-neon-xhard",
     scoreIdentifier: "23Sec-V1.0-Gemini",
     provider: "google",
     displayName: "Gemini Neon XHard",
@@ -34,6 +39,8 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
   },
   "opus 5.6 max": {
     modelId: "opus 5.6 max",
+    providerModelId: "claude-opus-5-6",
+    providerEffort: "max",
     scoreIdentifier: "23Sec-V1.0-Opus",
     provider: "anthropic",
     displayName: "Opus 5.6 Max",
@@ -44,6 +51,7 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
   },
   "Astra 6.3 max": {
     modelId: "Astra 6.3 max",
+    providerModelId: "Astra 6.3 max",
     scoreIdentifier: "23Sec-V1.0-Astra",
     provider: "astra",
     displayName: "Astra 6.3 Max",
