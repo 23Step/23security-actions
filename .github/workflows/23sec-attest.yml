@@ -19,8 +19,8 @@ on:
         type: string
     secrets:
       RUN_AUTHORIZATION_TOKEN:
-        description: "Single-use $100 run authorization token issued by 23Security after payment"
-        required: true
+        description: "Optional fallback single-use run token for third-party sponsored runs (not required when using Stripe Payment Link OIDC repo-bound credits)"
+        required: false
       GEMINI_API_KEY:
         description: "Customer BYOK Google Gemini API key (stays exclusively inside this GitHub-hosted runner)"
         required: false

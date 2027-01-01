@@ -50,13 +50,17 @@ async function main(): Promise<void> {
 
   const oidcToken = await fetchGitHubOidcToken(env, platformApiOrigin);
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${oidcToken}`,
+  };
+  if (runAuthToken.trim().length > 0) {
+    headers["X-23Sec-Run-Token"] = runAuthToken.trim();
+  }
+
   const submitResponse = await fetch(`${platformApiOrigin}/api/v1/attestations/submit`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${oidcToken}`,
-      "X-23Sec-Run-Token": runAuthToken,
-    },
+    headers,
     body: JSON.stringify({
       sanitizedPayload,
       // Routed directly to the customer's private compliance repo PR; never persisted publicly
