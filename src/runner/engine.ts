@@ -5,6 +5,7 @@ import {
   ApprovedModelSpec,
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
+  resolveModelInputs,
 } from "../models.js";
 import {
   ACTION_VERSION,
@@ -718,7 +719,7 @@ export interface RunAttestationOptions {
   commitSha: string;
   treeSha?: string;
   profileIds: readonly string[];
-  modelIds: readonly ApprovedModelId[];
+  modelIds: readonly string[];
   snapshot: RepoSnapshot | GitRepoSnapshot;
   env: Record<string, string | undefined>;
   evaluator?: ModelEvaluator;
@@ -776,7 +777,8 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     promptDigest: computePromptDigest(p),
   }));
 
-  const modelSpecs = options.modelIds.map((id) => getApprovedModelSpec(id));
+  const resolvedModelIds = resolveModelInputs(options.modelIds);
+  const modelSpecs = resolvedModelIds.map((id) => getApprovedModelSpec(id));
   const sanitizedResults: SanitizedModelAttestation[] = [];
   const zktlsReceipts: SignedZkTlsReceipt[] = [];
   const snapshotOpenings: SnapshotCommitmentOpening[] = [];
@@ -1104,7 +1106,7 @@ export async function runPlatformPreflightCheck(options: {
   scmProvider?: ScmProvider;
   commitSha: string;
   treeSha?: string;
-  models?: readonly ApprovedModelId[];
+  models?: readonly string[];
   profileDigests?: readonly string[];
   systemPromptSha256?: string;
   dryRun?: boolean;

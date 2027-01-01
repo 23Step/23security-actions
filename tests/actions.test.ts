@@ -7,8 +7,12 @@ import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { describe, expect, it, vi } from "vitest";
 import {
   APPROVED_MODEL_IDS,
+  DEFAULT_LATEST_MODEL_ALIASES,
+  DEFAULT_MODELS_INPUT,
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
+  normalizeModelId,
+  resolveModelInputs,
 } from "../src/models.js";
 import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
 import { compute23SecScore } from "../src/scoring.js";
@@ -51,12 +55,44 @@ describe("23security-actions core security guarantees", () => {
     }
   });
 
-  it("strictly enforces approved V1.0 models and rejects unapproved models", () => {
-    expect(APPROVED_MODEL_IDS).toEqual(["gemini-neon xhard", "opus 5.6 max", "Astra 6.3 max"]);
-    expect(getApprovedModelSpec("gemini-neon xhard").scoreIdentifier).toBe("23Sec-V1.0-Gemini");
-    expect(getApprovedModelSpec("opus 5.6 max").scoreIdentifier).toBe("23Sec-V1.0-Opus");
-    expect(getApprovedModelSpec("Astra 6.3 max").scoreIdentifier).toBe("23Sec-V1.0-Astra");
+  it("strictly enforces approved V1.0 models, -latest aliases, wildcard '*', and legacy compatibility", () => {
+    expect(APPROVED_MODEL_IDS).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
+    expect(DEFAULT_LATEST_MODEL_ALIASES).toEqual(["gemini-neon-latest", "opus-latest", "astra-latest"]);
+    expect(DEFAULT_MODELS_INPUT).toBe("gemini-neon-latest,opus-latest,astra-latest");
+
+    // Canonical versioned IDs
+    expect(getApprovedModelSpec("gemini-neon-1-xhard").scoreIdentifier).toBe("23Sec-V1.0-Gemini");
+    expect(getApprovedModelSpec("opus-5.6-max").scoreIdentifier).toBe("23Sec-V1.0-Opus");
+    expect(getApprovedModelSpec("astra-6.3-max").scoreIdentifier).toBe("23Sec-V1.0-Astra");
+
+    // -latest aliases resolve cleanly to canonical versioned IDs
+    expect(resolveModelInputs("gemini-neon-latest,opus-latest,astra-latest")).toEqual([
+      "gemini-neon-1-xhard",
+      "opus-5.6-max",
+      "astra-6.3-max",
+    ]);
+    expect(getApprovedModelSpec("gemini-neon-latest").modelId).toBe("gemini-neon-1-xhard");
+    expect(getApprovedModelSpec("opus-latest").modelId).toBe("opus-5.6-max");
+    expect(getApprovedModelSpec("astra-latest").modelId).toBe("astra-6.3-max");
+
+    // Wildcard '*' expands to all approved canonical models
+    expect(resolveModelInputs("*")).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
+    expect(resolveModelInputs(["*"])).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
+
+    // Mixed, deduplicated, and legacy spaced IDs remain supported
+    expect(resolveModelInputs("opus-latest,opus-5.6-max,gemini-neon xhard,Astra 6.3 max")).toEqual([
+      "opus-5.6-max",
+      "gemini-neon-1-xhard",
+      "astra-6.3-max",
+    ]);
+    expect(normalizeModelId("gemini-neon xhard")).toBe("gemini-neon-1-xhard");
+    expect(normalizeModelId("opus 5.6 max")).toBe("opus-5.6-max");
+    expect(normalizeModelId("Astra 6.3 max")).toBe("astra-6.3-max");
+
+    // Unknown/unapproved models are rejected
     expect(() => getApprovedModelSpec("gpt-custom-local")).toThrow(/not approved/i);
+    expect(() => resolveModelInputs("gemini-neon-latest,gpt-custom-local")).toThrow(/not approved/i);
+    expect(() => resolveModelInputs("")).toThrow(/at least one approved model/i);
   });
 
   it("rejects self-hosted runners, TLS disablement, and custom LLM base URL overrides", () => {
@@ -129,7 +165,7 @@ describe("23security-actions core security guarantees", () => {
         {
           schemaVersion: "23sec.attestation.v1",
           scoreIdentifier: "23Sec-V1.0-Gemini",
-          modelId: "gemini-neon xhard",
+          modelId: "gemini-neon-1-xhard",
           score: 912,
           maxScore: 950,
           grade: "A+",
@@ -235,7 +271,7 @@ describe("23security-actions core security guarantees", () => {
       repositoryId: "99887766",
       commitSha: "b".repeat(40),
       profileIds: ["crest", "soc2-type2", "owasp-llm-agentic"],
-      modelIds: ["gemini-neon xhard", "opus 5.6 max", "Astra 6.3 max"],
+      modelIds: ["*"],
       snapshot: {
         filesAnalyzed: 12,
         totalBytesAnalyzed: 48000,
@@ -318,7 +354,7 @@ describe("23security-actions core security guarantees", () => {
       commitSha: "c".repeat(40),
       actionVersion: "v1.0.0",
       scoreIdentifier: "23Sec-V1.0-Gemini",
-      modelId: "gemini-neon xhard",
+      modelId: "gemini-neon-1-xhard",
       score: 924,
       maxScore: 950,
       grade: "A+",
@@ -498,7 +534,7 @@ describe("23security-actions core security guarantees", () => {
     try {
       const evaluator = new OfficialProviderEvaluator();
       const result = await evaluator.evaluate({
-        model: getApprovedModelSpec("opus 5.6 max"),
+        model: getApprovedModelSpec("opus-5.6-max"),
         profiles: [TESTING_PROFILES[0]],
         snapshot: {
           filesAnalyzed: 1,
@@ -538,7 +574,7 @@ describe("23security-actions core security guarantees", () => {
 
   it("extracts text blocks after thinking blocks in non-streaming Anthropic responses and surfaces safe HTTP error details", async () => {
     const evaluator = new OfficialProviderEvaluator();
-    const spec = getApprovedModelSpec("opus 5.6 max");
+    const spec = getApprovedModelSpec("opus-5.6-max");
     const snap = {
       filesAnalyzed: 1,
       totalBytesAnalyzed: 24,
@@ -720,7 +756,7 @@ describe("23security-actions core security guarantees", () => {
       const opening = {
         version: "23sec.snapshot-opening.v1" as const,
         alg: "blake3" as const,
-        modelId: "opus 5.6 max",
+        modelId: "opus-5.6-max",
         scoreIdentifier: "23Sec-V1.0-Opus",
         commitSha: snap.commitSha,
         treeSha: snap.treeSha,
@@ -887,7 +923,7 @@ describe("23security-actions core security guarantees", () => {
           repository: "gitlab.com/acme/sub/api",
           commitSha: snapshot.commitSha,
           treeSha: snapshot.treeSha,
-          modelId: "opus 5.6 max",
+          modelId: "opus-5.6-max",
           scoreIdentifier: "23Sec-V1.0-Opus",
           provider: "anthropic",
           providerHost: "api.anthropic.com",
@@ -916,7 +952,7 @@ describe("23security-actions core security guarantees", () => {
             opening: {
               version: "23sec.snapshot-opening.v1",
               alg: "blake3",
-              modelId: "opus 5.6 max",
+              modelId: "opus-5.6-max",
               scoreIdentifier: "23Sec-V1.0-Opus",
               commitSha: snapshot.commitSha,
               treeSha: snapshot.treeSha,
@@ -962,12 +998,12 @@ describe("23security-actions core security guarantees", () => {
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
         profileIds: ["crest"],
-        modelIds: ["opus 5.6 max"],
+        modelIds: ["opus-latest"],
         snapshot,
         env: { GITLAB_CI: "true", OPUS_API_KEY: "sk-ant-test" },
         mode: "zktls",
         verifierWsUrl: "wss://api.23security.io/api/v1/zktls/session",
-        sessionTickets: { "opus 5.6 max": "ticket.sig" },
+        sessionTickets: { "opus-5.6-max": "ticket.sig" },
         evaluator,
       });
 
@@ -992,7 +1028,7 @@ describe("23security-actions core security guarantees", () => {
         actionVersion: "v1.0.0",
         attestationMode: "zktls_git_lock",
         scoreIdentifier: "23Sec-V1.0-Opus",
-        modelId: "opus 5.6 max",
+        modelId: "opus-5.6-max",
         score: 928,
         maxScore: 950,
         grade: "A+",
@@ -1090,7 +1126,7 @@ describe("23security-actions core security guarantees", () => {
         scmProvider: "github",
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
-        models: ["gemini-neon xhard", "opus 5.6 max"],
+        models: ["gemini-neon-1-xhard", "opus-5.6-max"],
         dryRun: true,
         fetchImpl: async (_url, init) => {
           capturedPreflightBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
@@ -1124,7 +1160,7 @@ describe("23security-actions core security guarantees", () => {
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
         profileIds: ["crest", "soc2-type2"],
-        modelIds: ["gemini-neon xhard", "opus 5.6 max"],
+        modelIds: ["gemini-neon-latest", "opus-latest"],
         snapshot,
         env: {}, // zero BYOK API keys, zero GitHub-hosted env required
         dryRun: true,

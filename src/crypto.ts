@@ -84,7 +84,13 @@ export interface SignedAttestationBundle {
     actionVersion: string;
     attestationMode?: "zktls_git_lock" | "github_oidc_v1";
     scoreIdentifier: "23Sec-V1.0-Gemini" | "23Sec-V1.0-Opus" | "23Sec-V1.0-Astra";
-    modelId: "gemini-neon xhard" | "opus 5.6 max" | "Astra 6.3 max";
+    modelId:
+      | "gemini-neon-1-xhard"
+      | "opus-5.6-max"
+      | "astra-6.3-max"
+      | "gemini-neon xhard"
+      | "opus 5.6 max"
+      | "Astra 6.3 max";
     score: number;
     maxScore: 950;
     grade: "A+" | "A" | "B" | "C" | "D" | "F";
@@ -169,6 +175,10 @@ function bytesToHex(bytes: ArrayBuffer): string {
 }
 
 const MODEL_SCORE_MAP: Record<string, string> = {
+  "gemini-neon-1-xhard": "23Sec-V1.0-Gemini",
+  "opus-5.6-max": "23Sec-V1.0-Opus",
+  "astra-6.3-max": "23Sec-V1.0-Astra",
+  // Legacy V1.0 spaced IDs retained for offline verification of historical bundles
   "gemini-neon xhard": "23Sec-V1.0-Gemini",
   "opus 5.6 max": "23Sec-V1.0-Opus",
   "Astra 6.3 max": "23Sec-V1.0-Astra",
@@ -259,6 +269,10 @@ export async function verifySignedAttestationBundle(
   }
 
 const APPROVED_PROVIDER_HOSTS: Readonly<Record<string, string>> = {
+  "gemini-neon-1-xhard": "generativelanguage.googleapis.com",
+  "opus-5.6-max": "api.anthropic.com",
+  "astra-6.3-max": "api.astra.ai",
+  // Legacy V1.0 spaced IDs retained for offline verification of historical bundles
   "gemini-neon xhard": "generativelanguage.googleapis.com",
   "opus 5.6 max": "api.anthropic.com",
   "Astra 6.3 max": "api.astra.ai",

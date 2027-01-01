@@ -28,7 +28,7 @@ steps:
     env:
       SEC23_COMPANY_SLUG: your-company
       SEC23_PROFILES: crest,soc2-type2,owasp-asvs
-      SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+      SEC23_MODELS: "gemini-neon-latest,opus-latest,astra-latest"
       SEC23_DRY_RUN: "false"
       SEC23_RUN_TOKEN: $(SEC23_RUN_TOKEN)
       GEMINI_API_KEY: $(GEMINI_API_KEY)
