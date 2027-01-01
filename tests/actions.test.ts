@@ -390,7 +390,7 @@ describe("23security-actions core security guarantees", () => {
     expect(strictPqc.errors.join(" ")).toContain("--require-pqc");
   });
 
-  it("calls Anthropic 2026-10-21 with claude-opus-5-6, effort max, streaming JSON schema, and parses SSE thinking+text streams", async () => {
+  it("calls Anthropic 2026-10-21 with claude-haiku-5-5, effort low, streaming JSON schema, and parses SSE thinking+text streams", async () => {
     const capturedRequests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     const evalJson = JSON.stringify({
       severityCounts: { critical: 0, high: 0, medium: 1, low: 2, info: 1 },
@@ -455,12 +455,12 @@ describe("23security-actions core security guarantees", () => {
       expect(req.url).toBe("https://api.anthropic.com/v1/messages");
       expect(req.headers["anthropic-version"]).toBe("2026-10-21");
       expect(req.headers["x-api-key"]).toBe("sk-ant-test-key");
-      expect(req.body.model).toBe("claude-opus-5-6");
+      expect(req.body.model).toBe("claude-haiku-5-5");
       expect(req.body.max_tokens).toBe(128000);
       expect(req.body.stream).toBe(true);
       expect(req.body.temperature).toBeUndefined();
       const outputConfig = req.body.output_config as { effort?: string; format?: { type?: string; schema?: unknown } };
-      expect(outputConfig.effort).toBe("max");
+      expect(outputConfig.effort).toBe("low");
       expect(outputConfig.format?.type).toBe("json_schema");
       const schemaStr = JSON.stringify(outputConfig.format?.schema);
       expect(schemaStr).not.toContain('"minimum"');
