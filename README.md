@@ -60,6 +60,9 @@ jobs:
 ### Bitbucket Pipelines & Azure DevOps
 See ready-to-use templates in [`ci/bitbucket/bitbucket-pipelines.yml`](ci/bitbucket/bitbucket-pipelines.yml) and [`ci/azure-devops/23sec-attest.yml`](ci/azure-devops/23sec-attest.yml).
 
+### Dry-Run Mode (Zero AI Cost, Zero Credits)
+Pass `dry_run: true` in GitHub Actions (or `SEC23_DRY_RUN=true` / `23sec-runner attest --dry-run` on any CI provider) to verify OIDC / run-token auth, repository binding, read-only Git snapshotting, local artifact generation, and Portal Runs list delivery with **zero BYOK API keys, zero LLM/zkTLS calls, and zero credits consumed**. Dry-run runs appear in your Portal Runs list tagged `Dry Run` and can never be published to your public Trust Page or Leaderboard.
+
 ## Offline Post-Quantum + Git Auditor Verification (`23sec-verify`)
 
 Verify NIST FIPS 204 `ML-DSA-87` signatures + zkTLS provenance:

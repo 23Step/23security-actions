@@ -27,6 +27,11 @@ on:
         required: false
         default: false
         type: boolean
+      dry_run:
+        description: "Pipeline verification mode: verifies OIDC auth, repo binding, Git snapshot & Portal delivery without calling AI models, zkTLS, BYOK keys, or spending credits (Portal Runs list only, never publishable)"
+        required: false
+        default: false
+        type: boolean
       artifact_retention_days:
         description: "Retention days for private compliance-report.md, 23sec-findings.sarif, and snapshot-opening-*.json artifacts (1-90)"
         required: false
@@ -52,7 +57,7 @@ on:
         description: "Signed 23Security attestation run ID"
         value: ${{ jobs.attest.outputs.run_id }}
       status:
-        description: "Run publication status (pending_approval or published)"
+        description: "Run publication status (pending_approval, published, or dry_run)"
         value: ${{ jobs.attest.outputs.status }}
 
 jobs:
@@ -84,6 +89,7 @@ jobs:
           INPUT_MODELS: ${{ inputs.models }}
           INPUT_AUTO_PUBLISH: ${{ inputs.auto_publish }}
           INPUT_SKIP_IF_NO_CREDITS: ${{ inputs.skip_if_no_credits }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_ARTIFACT_DIR: .23security-artifacts
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}

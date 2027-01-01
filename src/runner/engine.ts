@@ -75,6 +75,22 @@ export interface ModelEvaluator {
   }): Promise<ModelEvaluationResult>;
 }
 
+/**
+ * Deterministic no-op evaluator for `dry_run` pipeline verification mode.
+ * Performs ZERO network calls, requires ZERO BYOK API keys, spends ZERO LLM tokens,
+ * and opens ZERO zkTLS sessions.
+ */
+export class DryRunNoOpEvaluator implements ModelEvaluator {
+  async evaluate(): Promise<ModelEvaluationResult> {
+    return {
+      severityCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+      domainCoverageScore: 0,
+      tokenUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      privateFindings: [],
+    };
+  }
+}
+
 const ANTHROPIC_API_VERSION = "2026-10-21";
 
 const ANTHROPIC_EVALUATION_JSON_SCHEMA = {
@@ -705,11 +721,17 @@ export interface RunAttestationOptions {
   modelIds: readonly ApprovedModelId[];
   snapshot: RepoSnapshot | GitRepoSnapshot;
   env: Record<string, string | undefined>;
-  evaluator: ModelEvaluator;
+  evaluator?: ModelEvaluator;
   mode?: "zktls" | "github_oidc";
   verifierWsUrl?: string;
   sessionTickets?: Readonly<Record<string, string>>;
   allowLocalDryRun?: boolean;
+  /**
+   * Pipeline verification dry-run mode: skips all BYOK LLM calls and zkTLS sessions,
+   * requires no API keys, emits deterministic 0-token stub results, and marks the run
+   * as `dryRun: true` (recorded in Portal Runs list only, never publishable publicly).
+   */
+  dryRun?: boolean;
 }
 
 export interface DualChannelRunOutput {
@@ -726,7 +748,8 @@ export interface DualChannelRunOutput {
 }
 
 export async function executeAttestationRun(options: RunAttestationOptions): Promise<DualChannelRunOutput> {
-  const mode = options.mode ?? (options.sessionTickets ? "zktls" : "github_oidc");
+  const isDryRun = Boolean(options.dryRun);
+  const mode = options.mode ?? (options.sessionTickets || isDryRun ? "zktls" : "github_oidc");
   assertUntamperedRunnerEnvironment({
     env: options.env,
     allowLocalDryRun: options.allowLocalDryRun,
@@ -738,6 +761,11 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   }
   if (options.modelIds.length === 0) {
     throw new Error("At least one approved V1.0 model must be selected.");
+  }
+
+  const evaluator = isDryRun ? new DryRunNoOpEvaluator() : options.evaluator;
+  if (!evaluator) {
+    throw new Error("Missing ModelEvaluator for non-dry-run attestation execution.");
   }
 
   const profiles = options.profileIds.map((id) => getTestingProfile(id));
@@ -755,30 +783,42 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const privateSections: string[] = [];
   const sarifRuns: Array<Record<string, unknown>> = [];
 
-  // Execute each approved model strictly independently
+  // Execute each approved model strictly independently (or no-op deterministically in dry_run mode)
   for (const spec of modelSpecs) {
-    const apiKey = options.env[spec.apiKeyEnvVar] ?? (options.allowLocalDryRun ? "local-dry-run-key" : "");
-    const rawEval = await options.evaluator.evaluate({
+    const apiKey = isDryRun
+      ? ""
+      : options.env[spec.apiKeyEnvVar] ?? (options.allowLocalDryRun ? "local-dry-run-key" : "");
+    const rawEval = await evaluator.evaluate({
       model: spec,
       profiles,
       snapshot: options.snapshot,
       apiKey,
-      sessionTicket: options.sessionTickets?.[spec.modelId],
-      verifierWsUrl: options.verifierWsUrl,
+      sessionTicket: isDryRun ? undefined : options.sessionTickets?.[spec.modelId],
+      verifierWsUrl: isDryRun ? undefined : options.verifierWsUrl,
     });
 
-    if (rawEval.zktlsReceipt) {
+    if (!isDryRun && rawEval.zktlsReceipt) {
       zktlsReceipts.push(rawEval.zktlsReceipt);
     }
-    if (rawEval.snapshotOpening) {
+    if (!isDryRun && rawEval.snapshotOpening) {
       snapshotOpenings.push(rawEval.snapshotOpening);
     }
 
-    const computed = compute23SecScore({
-      severityCounts: rawEval.severityCounts,
-      domainCoverageScore: rawEval.domainCoverageScore,
-      averageRigorWeight: avgRigor,
-    });
+    const computed = isDryRun
+      ? { score: 0, maxScore: 950 as const, grade: "F" as const }
+      : compute23SecScore({
+          severityCounts: rawEval.severityCounts,
+          domainCoverageScore: rawEval.domainCoverageScore,
+          averageRigorWeight: avgRigor,
+        });
+
+    const severityCounts = isDryRun
+      ? { critical: 0, high: 0, medium: 0, low: 0, info: 0 }
+      : rawEval.severityCounts;
+    const domainCoverageScore = isDryRun ? 0 : rawEval.domainCoverageScore;
+    const tokenUsage = isDryRun
+      ? { inputTokens: 0, outputTokens: 0, totalTokens: 0 }
+      : rawEval.tokenUsage;
 
     sanitizedResults.push({
       schemaVersion: "23sec.attestation.v1",
@@ -787,14 +827,22 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
       score: computed.score,
       maxScore: computed.maxScore,
       grade: computed.grade,
-      severityCounts: rawEval.severityCounts,
-      domainCoverageScore: rawEval.domainCoverageScore,
-      tokenUsage: rawEval.tokenUsage,
+      severityCounts,
+      domainCoverageScore,
+      tokenUsage,
       evaluatedAt: new Date().toISOString(),
     });
 
-    privateSections.push(renderPrivateModelSection(spec, computed.score, computed.grade, rawEval));
-    sarifRuns.push(buildSarifRunForModel(spec, rawEval));
+    privateSections.push(
+      isDryRun
+        ? [
+            `## Dry Run — ${spec.scoreIdentifier} (\`${spec.modelId}\`)`,
+            "_AI evaluation skipped (`dry_run: true`). 0 BYOK LLM tokens spent; no findings generated._",
+            "",
+          ].join("\n")
+        : renderPrivateModelSection(spec, computed.score, computed.grade, rawEval),
+    );
+    sarifRuns.push(buildSarifRunForModel(spec, rawEval, isDryRun));
   }
 
   const resolvedTreeSha =
@@ -803,10 +851,14 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const fileManifestSha256 =
     "fileManifestSha256" in options.snapshot ? options.snapshot.fileManifestSha256 : undefined;
 
-  const isZkTls = zktlsReceipts.length > 0;
+  const isZkTls = !isDryRun && zktlsReceipts.length > 0;
   const sanitizedPayload = validateSanitizedRunPayload({
-    schemaVersion: isZkTls ? "23sec.run.v2" : "23sec.run.v1",
-    ...(isZkTls ? { attestationMode: "zktls_git_lock" as const } : {}),
+    schemaVersion: isZkTls || isDryRun ? "23sec.run.v2" : "23sec.run.v1",
+    ...(isDryRun
+      ? { attestationMode: "dry_run" as const, dryRun: true }
+      : isZkTls
+        ? { attestationMode: "zktls_git_lock" as const }
+        : {}),
     ...(options.scmProvider ? { scmProvider: options.scmProvider } : {}),
     ...(options.repository ? { repository: options.repository } : {}),
     companySlug: options.companySlug,
@@ -834,28 +886,48 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   });
 
   const privateComplianceReportMarkdown = [
-    `# 23Security Private Compliance Report — ${options.companySlug}`,
+    isDryRun
+      ? `# 23Security Dry-Run Pipeline Report — ${options.companySlug}`
+      : `# 23Security Private Compliance Report — ${options.companySlug}`,
     "",
-    "> **CONFIDENTIAL — CUSTOMER CI ARTIFACT ONLY.**",
-    "> Detailed findings below NEVER leave your runner and are NEVER sent to `api.23security.io` or `23Security.io`.",
-    "> Approving publication in your 23Security Portal publishes ONLY the sanitized post-quantum ML-DSA-87 signed 23Sec scores and severity tallies.",
+    ...(isDryRun
+      ? [
+          "> **DRY RUN — AI EVALUATION & ZKTLS SKIPPED (0 BYOK TOKENS SPENT, 0 CREDITS CONSUMED).**",
+          "> This run verifies CI authentication, repository binding, read-only Git snapshotting, local artifact upload, and Portal Runs list delivery.",
+          "> Dry-run runs are NOT cryptographically attested and can NEVER be published to your public Trust Page or Leaderboard.",
+        ]
+      : [
+          "> **CONFIDENTIAL — CUSTOMER CI ARTIFACT ONLY.**",
+          "> Detailed findings below NEVER leave your runner and are NEVER sent to `api.23security.io` or `23Security.io`.",
+          "> Approving publication in your 23Security Portal publishes ONLY the sanitized post-quantum ML-DSA-87 signed 23Sec scores and severity tallies.",
+        ]),
     "",
     `- **Repository:** \`${options.repository ?? options.repositoryId}\``,
     `- **Commit SHA:** \`${options.commitSha}\``,
     ...(resolvedTreeSha ? [`- **Git Tree SHA:** \`${resolvedTreeSha}\``] : []),
-    `- **Attestation Mode:** \`${isZkTls ? "zktls_git_lock (Proxy-Mode TLS 1.3)" : "github_oidc_v1"}\``,
+    `- **Attestation Mode:** \`${isDryRun ? "dry_run (AI no-op)" : isZkTls ? "zktls_git_lock (Proxy-Mode TLS 1.3)" : "github_oidc_v1"}\``,
     `- **Action Version:** \`${ACTION_VERSION}\``,
     `- **Testing Profiles:** ${profiles.map((p) => `${p.name} (\`${p.id}@v${p.version}\`)`).join(", ")}`,
     `- **Files Analyzed (Read-Only):** ${options.snapshot.filesAnalyzed} (${options.snapshot.totalBytesAnalyzed} bytes)`,
     "",
-    "## Independent 23Sec Model Scores",
+    isDryRun ? "## Selected Models (AI Evaluation Skipped)" : "## Independent 23Sec Model Scores",
     "",
-    "| Score Identifier | Model | Score (0–950) | Grade | Critical | High | Medium | Low | Info |",
-    "| :--- | :--- | ---: | :---: | ---: | ---: | ---: | ---: | ---: |",
-    ...sanitizedResults.map(
-      (r) =>
-        `| \`${r.scoreIdentifier}\` | \`${r.modelId}\` | **${r.score}** | **${r.grade}** | ${r.severityCounts.critical} | ${r.severityCounts.high} | ${r.severityCounts.medium} | ${r.severityCounts.low} | ${r.severityCounts.info} |`,
-    ),
+    ...(isDryRun
+      ? [
+          "| Score Identifier | Model | Execution | Tokens |",
+          "| :--- | :--- | :---: | ---: |",
+          ...sanitizedResults.map(
+            (r) => `| \`${r.scoreIdentifier}\` | \`${r.modelId}\` | **Dry Run (no-op)** | 0 |`,
+          ),
+        ]
+      : [
+          "| Score Identifier | Model | Score (0–950) | Grade | Critical | High | Medium | Low | Info |",
+          "| :--- | :--- | ---: | :---: | ---: | ---: | ---: | ---: | ---: |",
+          ...sanitizedResults.map(
+            (r) =>
+              `| \`${r.scoreIdentifier}\` | \`${r.modelId}\` | **${r.score}** | **${r.grade}** | ${r.severityCounts.critical} | ${r.severityCounts.high} | ${r.severityCounts.medium} | ${r.severityCounts.low} | ${r.severityCounts.info} |`,
+          ),
+        ]),
     "",
     ...privateSections,
   ].join("\n");
@@ -897,7 +969,11 @@ function parseFindingLocation(location: string): { uri: string; startLine?: numb
   return { uri: location.trim().replace(/^\/+/, "") || "repository" };
 }
 
-function buildSarifRunForModel(spec: ApprovedModelSpec, raw: ModelRawEvaluation): Record<string, unknown> {
+function buildSarifRunForModel(
+  spec: ApprovedModelSpec,
+  raw: ModelRawEvaluation,
+  isDryRun = false,
+): Record<string, unknown> {
   return {
     tool: {
       driver: {
@@ -914,6 +990,7 @@ function buildSarifRunForModel(spec: ApprovedModelSpec, raw: ModelRawEvaluation)
         })),
       },
     },
+    ...(isDryRun ? { properties: { dryRun: true, aiEvaluationSkipped: true } } : {}),
     results: raw.privateFindings.map((f) => {
       const loc = parseFindingLocation(f.location);
       return {
@@ -990,6 +1067,8 @@ export async function fetchGitHubOidcToken(
 export interface PreflightCheckResult {
   status: number;
   ready: boolean;
+  dryRun?: boolean;
+  entitlementSource?: string;
   githubRepository?: string;
   repository?: string;
   scmProvider?: ScmProvider;
@@ -1028,6 +1107,7 @@ export async function runPlatformPreflightCheck(options: {
   models?: readonly ApprovedModelId[];
   profileDigests?: readonly string[];
   systemPromptSha256?: string;
+  dryRun?: boolean;
   fetchImpl?: typeof fetch;
 }): Promise<PreflightCheckResult> {
   const fetchFn = options.fetchImpl ?? fetch;
@@ -1047,6 +1127,7 @@ export async function runPlatformPreflightCheck(options: {
       ...(options.models ? { models: options.models } : {}),
       ...(options.profileDigests ? { profileDigests: options.profileDigests } : {}),
       ...(options.systemPromptSha256 ? { systemPromptSha256: options.systemPromptSha256 } : {}),
+      ...(options.dryRun ? { dryRun: true } : {}),
     }),
   });
 
@@ -1071,6 +1152,8 @@ export async function runPlatformPreflightCheck(options: {
     return {
       status: 200,
       ready: body.ready !== false,
+      dryRun: typeof body.dryRun === "boolean" ? body.dryRun : Boolean(options.dryRun),
+      entitlementSource: typeof body.entitlementSource === "string" ? body.entitlementSource : undefined,
       githubRepository: typeof body.githubRepository === "string" ? body.githubRepository : undefined,
       repository:
         typeof body.repository === "string"
