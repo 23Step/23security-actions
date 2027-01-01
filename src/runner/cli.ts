@@ -2,10 +2,10 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  ApprovedModelId,
+  DEFAULT_MODELS_INPUT,
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
-  isApprovedModelId,
+  resolveModelInputs,
 } from "../models.js";
 import { computePromptDigest, getTestingProfile } from "../profiles.js";
 import { readGitTreeReadOnly } from "../git-snapshot.js";
@@ -59,7 +59,7 @@ async function main(): Promise<void> {
         "Options (also configurable via INPUT_* / SEC23_* env vars):",
         "  --company <slug>          Registered 23Security company slug",
         "  --profiles <csv>          Comma-separated methodology profiles (default: crest)",
-        "  --models <csv>            Comma-separated approved V1.0 models",
+        "  --models <csv>            Comma-separated approved V1.0 models, -latest aliases, or '*' (default: gemini-neon-latest,opus-latest,astra-latest)",
         "  --repo-dir <path>         Git workspace path (default: GITHUB_WORKSPACE / CI_PROJECT_DIR / cwd)",
         "  --commit-ref <ref>        Git commit/ref to snapshot from object storage (default: HEAD)",
         "  --artifact-dir <dir>      Local directory for private reports & openings (default: .23security-artifacts)",
@@ -127,25 +127,17 @@ async function main(): Promise<void> {
   const profileDigests = profiles.map((p) => computePromptDigest(p));
   const systemPromptSha256 = computeSystemPromptSha256(profiles);
 
-  const rawModels = String(
-    cli.models ?? env.INPUT_MODELS ?? env.SEC23_MODELS ?? "gemini-neon xhard,opus 5.6 max,Astra 6.3 max",
-  )
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const modelIds = resolveModelInputs(
+    String(cli.models ?? env.INPUT_MODELS ?? env.SEC23_MODELS ?? DEFAULT_MODELS_INPUT),
+  );
 
-  const modelIds: ApprovedModelId[] = [];
-  for (const m of rawModels) {
-    if (!isApprovedModelId(m)) {
-      throw new Error(`Rejected unapproved model input: "${m}"`);
-    }
+  for (const m of modelIds) {
     const spec = getApprovedModelSpec(m);
     if (!dryRun && !(env[spec.apiKeyEnvVar] ?? "").trim()) {
       throw new Error(
         `Missing BYOK API key secret "${spec.apiKeyEnvVar}" for approved model "${spec.modelId}".`,
       );
     }
-    modelIds.push(m);
   }
 
   // Step 1: Read committed Git tree snapshot strictly from Git object storage (commitSha + treeSha)

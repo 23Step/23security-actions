@@ -34,21 +34,22 @@ pub fn allowed_provider_host(provider: &str) -> Option<&'static str> {
 }
 
 /// Approved model -> (provider, host, path, scoreIdentifier) mapping.
+/// Accepts canonical versioned IDs and legacy V1.0 spaced IDs for zero-downtime compatibility.
 pub fn approved_model_binding(model_id: &str) -> Option<(&'static str, &'static str, &'static str, &'static str)> {
     match model_id {
-        "gemini-neon xhard" => Some((
+        "gemini-neon-1-xhard" | "gemini-neon xhard" => Some((
             "google",
             "generativelanguage.googleapis.com",
             "/v1beta/models/gemini-neon-xhard:generateContent",
             "23Sec-V1.0-Gemini",
         )),
-        "opus 5.6 max" => Some((
+        "opus-5.6-max" | "opus 5.6 max" => Some((
             "anthropic",
             "api.anthropic.com",
             "/v1/messages",
             "23Sec-V1.0-Opus",
         )),
-        "Astra 6.3 max" => Some((
+        "astra-6.3-max" | "Astra 6.3 max" => Some((
             "astra",
             "api.astra.ai",
             "/v1/responses",

@@ -73,7 +73,7 @@ export const SanitizedModelAttestationSchema = z
   .object({
     schemaVersion: z.literal("23sec.attestation.v1"),
     scoreIdentifier: z.enum(["23Sec-V1.0-Gemini", "23Sec-V1.0-Opus", "23Sec-V1.0-Astra"]),
-    modelId: z.enum(["gemini-neon xhard", "opus 5.6 max", "Astra 6.3 max"]),
+    modelId: z.enum(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]),
     score: z.number().int().min(0).max(950),
     maxScore: z.literal(950),
     grade: z.enum(["A+", "A", "B", "C", "D", "F"]),

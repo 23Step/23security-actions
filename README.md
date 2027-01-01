@@ -12,9 +12,10 @@ Runs identically across **GitHub Actions** (hosted or self-hosted), **GitLab CI*
    - Commits the exact redacted source-code bytes to a TLSNotary `PlaintextHash` (`SHA256(snapshotBytes || blinder)`) bound into the post-quantum `ML-DSA-87` attestation bundle.
    - Any auditor or enterprise buyer under NDA can verify in **<1 second** with zero LLM cost that the exact committed production branch was audited (`23sec-verify --verify-git`).
 4. **Independent V1.0 Model Scoring:**
-   - `23Sec-V1.0-Gemini` (`gemini-neon xhard`)
-   - `23Sec-V1.0-Opus` (`opus 5.6 max`)
-   - `23Sec-V1.0-Astra` (`Astra 6.3 max`)
+   - `23Sec-V1.0-Gemini` (`gemini-neon-1-xhard`, alias `gemini-neon-latest`)
+   - `23Sec-V1.0-Opus` (`opus-5.6-max`, alias `opus-latest`)
+   - `23Sec-V1.0-Astra` (`astra-6.3-max`, alias `astra-latest`)
+   - Also accepts wildcard `"*"` to run all approved models.
 
 ## Universal Usage Across Repo Providers
 
@@ -26,7 +27,7 @@ Zero-secret OIDC on GitLab.com via `id_tokens:` (or set `SEC23_RUN_TOKEN` on Git
   variables:
     SEC23_COMPANY_SLUG: your-company
     SEC23_PROFILES: "crest,soc2-type2,owasp-asvs"
-    SEC23_MODELS: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+    SEC23_MODELS: "gemini-neon-latest,opus-latest,astra-latest"
   id_tokens:
     SEC23_OIDC_TOKEN:
       aud: https://api.23security.io
@@ -50,7 +51,7 @@ jobs:
     with:
       company_slug: your-company
       profiles: crest,soc2-type2,owasp-asvs
-      models: "gemini-neon xhard,opus 5.6 max,Astra 6.3 max"
+      models: "gemini-neon-latest,opus-latest,astra-latest"
     secrets:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
