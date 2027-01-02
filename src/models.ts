@@ -39,13 +39,12 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
     modelId: "gemini-neon-1-xhard",
     brandSelector: "gemini",
     legacyModelId: "gemini-neon xhard",
-    // Temporary testing override: fastest/cheapest Free-Tier-capable Gemini model (revert to gemini-4-neon after E2E testing)
-    providerModelId: "gemini-3.5-flash-lite",
+    providerModelId: "gemini-4-neon",
     scoreIdentifier: "23Sec-V1.0-Gemini",
     provider: "google",
     displayName: "Gemini Neon 1 XHard",
     pinnedEndpointOrigin: "https://generativelanguage.googleapis.com",
-    pinnedApiPath: "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    pinnedApiPath: "/v1beta/models/gemini-4-neon:generateContent",
     apiKeyEnvVar: "GEMINI_API_KEY",
     accentColor: "#38bdf8",
   },
@@ -53,9 +52,8 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
     modelId: "opus-5.6-max",
     brandSelector: "opus",
     legacyModelId: "opus 5.6 max",
-    // Temporary testing override: cheapest Anthropic model (revert to claude-opus-5-6 / max after E2E testing)
-    providerModelId: "claude-haiku-5-5",
-    providerEffort: "low",
+    providerModelId: "claude-opus-5-6",
+    providerEffort: "max",
     scoreIdentifier: "23Sec-V1.0-Opus",
     provider: "anthropic",
     displayName: "Opus 5.6 Max",
@@ -191,6 +189,48 @@ export function getApprovedModelSpec(modelId: string): ApprovedModelSpec {
     );
   }
   return APPROVED_MODELS[canonical];
+}
+
+function isLoopbackDevApi(rawUrl: string | undefined): boolean {
+  if (!rawUrl?.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves the runtime model specification for a runner execution.
+ * Production runs ALWAYS return the immutable `23Sec-V1.0` frontier models (`gemini-4-neon`,
+ * `claude-opus-5-6`, `Astra 6.3 max`).
+ *
+ * Strictly for local dev/staging E2E CI suites (`SEC23_E2E_DEV_MODEL=true` COMBINED WITH a
+ * loopback `SEC23_LOCAL_DEV_API=http://127.0.0.1:...`), maps Gemini to the Free-Tier-capable
+ * `gemini-3.5-flash-lite` endpoint while keeping `generativelanguage.googleapis.com` TLS 1.3 pinned.
+ * Never activates against production `https://api.23security.io`.
+ */
+export function resolveRuntimeModelSpec(
+  modelId: string,
+  env?: Record<string, string | undefined>,
+): ApprovedModelSpec {
+  const base = getApprovedModelSpec(modelId);
+  if (
+    env?.SEC23_E2E_DEV_MODEL === "true" &&
+    isLoopbackDevApi(env.SEC23_LOCAL_DEV_API) &&
+    base.modelId === "gemini-neon-1-xhard"
+  ) {
+    return Object.freeze({
+      ...base,
+      providerModelId: "gemini-3.5-flash-lite",
+      pinnedApiPath: "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    });
+  }
+  return base;
 }
 
 /**
