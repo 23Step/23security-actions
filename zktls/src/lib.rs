@@ -40,7 +40,8 @@ pub fn approved_model_binding(model_id: &str) -> Option<(&'static str, &'static 
         "gemini-neon-1-xhard" | "gemini-neon xhard" => Some((
             "google",
             "generativelanguage.googleapis.com",
-            "/v1beta/models/gemini-neon-xhard:generateContent",
+            // Temporary testing override: fastest/cheapest Free-Tier-capable Gemini model (revert to gemini-4-neon after E2E testing)
+            "/v1beta/models/gemini-3.5-flash-lite:generateContent",
             "23Sec-V1.0-Gemini",
         )),
         "opus-5.6-max" | "opus 5.6 max" => Some((
@@ -384,20 +385,92 @@ pub fn find_secret_header_value_range(sent: &[u8], header_name: &str) -> Result<
     bail!("API key header '{header_name}' not found in HTTP request transcript")
 }
 
-/// Computes the byte ranges of `"privateFindings":[...]` inside an HTTP response (supports both
-/// regular JSON responses and Anthropic SSE streaming responses) so those findings stay 100% redacted.
+/// Computes the byte ranges of `"privateFindings":[...]` inside an HTTP response (supports
+/// Content-Length JSON, chunked Transfer-Encoding JSON, and Anthropic SSE streaming responses)
+/// so those findings stay 100% redacted while keeping HTTP chunk framing intact for the Verifier.
 pub fn find_private_findings_redact_ranges(recv: &[u8]) -> Result<Vec<(usize, usize)>> {
     let body_offset = find_subslice(recv, b"\r\n\r\n")
         .map(|pos| pos + 4)
         .ok_or_else(|| anyhow!("Malformed HTTP response: missing header terminator"))?;
     let headers = std::str::from_utf8(&recv[..body_offset]).unwrap_or("");
-    let is_sse = headers.to_ascii_lowercase().contains("text/event-stream");
+    let headers_lower = headers.to_ascii_lowercase();
+    let is_sse = headers_lower.contains("text/event-stream");
+    let is_chunked = headers_lower.contains("transfer-encoding: chunked");
 
     if is_sse {
         return find_sse_private_findings_redact_ranges(recv, body_offset);
     }
 
+    if is_chunked {
+        let (decoded_body, raw_offsets) = decode_http_chunked_with_offsets(&recv[body_offset..], body_offset)?;
+        let decoded_ranges = find_private_findings_in_json_body(&decoded_body)?;
+        return Ok(project_decoded_ranges_to_raw(&decoded_ranges, &raw_offsets));
+    }
+
     let body = &recv[body_offset..];
+    let decoded_ranges = find_private_findings_in_json_body(body)?;
+    Ok(decoded_ranges
+        .into_iter()
+        .map(|(s, e)| (body_offset + s, body_offset + e))
+        .collect())
+}
+
+fn decode_http_chunked_with_offsets(input: &[u8], base_offset: usize) -> Result<(Vec<u8>, Vec<usize>)> {
+    let mut decoded = Vec::new();
+    let mut offsets = Vec::new();
+    let mut pos = 0usize;
+    while pos < input.len() {
+        let Some(crlf) = find_subslice(&input[pos..], b"\r\n") else {
+            break;
+        };
+        let size_line = std::str::from_utf8(&input[pos..pos + crlf])
+            .context("Invalid chunked size line")?
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let chunk_len = usize::from_str_radix(size_line, 16)
+            .with_context(|| format!("Invalid hex chunk size: {size_line}"))?;
+        pos += crlf + 2;
+        if chunk_len == 0 {
+            break;
+        }
+        if pos + chunk_len > input.len() {
+            bail!("Truncated HTTP chunked body");
+        }
+        decoded.extend_from_slice(&input[pos..pos + chunk_len]);
+        for i in 0..chunk_len {
+            offsets.push(base_offset + pos + i);
+        }
+        pos += chunk_len;
+        if pos + 2 <= input.len() && &input[pos..pos + 2] == b"\r\n" {
+            pos += 2;
+        }
+    }
+    Ok((decoded, offsets))
+}
+
+fn project_decoded_ranges_to_raw(decoded_ranges: &[(usize, usize)], raw_offsets: &[usize]) -> Vec<(usize, usize)> {
+    let mut raw_ranges = Vec::new();
+    for &(ds, de) in decoded_ranges {
+        if ds >= de || de > raw_offsets.len() {
+            continue;
+        }
+        let mut run_start = raw_offsets[ds];
+        let mut prev = run_start;
+        for &raw_pos in &raw_offsets[ds + 1..de] {
+            if raw_pos != prev + 1 {
+                raw_ranges.push((run_start, prev + 1));
+                run_start = raw_pos;
+            }
+            prev = raw_pos;
+        }
+        raw_ranges.push((run_start, prev + 1));
+    }
+    raw_ranges
+}
+
+fn find_private_findings_in_json_body(body: &[u8]) -> Result<Vec<(usize, usize)>> {
     let mut ranges = Vec::new();
 
     // Case 1: Escaped JSON inside a wrapper string (Google `candidates[0].content.parts[0].text`,
@@ -409,7 +482,7 @@ pub fn find_private_findings_redact_ranges(recv: &[u8]) -> Result<Vec<(usize, us
             let arr_start = after_key + bracket_rel + 1; // keep '[' visible
             let arr_end = find_matching_escaped_json_array_end(body, arr_start)?;
             if arr_end > arr_start {
-                ranges.push((body_offset + arr_start, body_offset + arr_end));
+                ranges.push((arr_start, arr_end));
             }
             return Ok(ranges);
         }
@@ -423,7 +496,7 @@ pub fn find_private_findings_redact_ranges(recv: &[u8]) -> Result<Vec<(usize, us
             let arr_start = after_key + bracket_rel + 1; // keep '[' visible
             let arr_end = find_matching_json_array_end(body, arr_start)?;
             if arr_end > arr_start {
-                ranges.push((body_offset + arr_start, body_offset + arr_end));
+                ranges.push((arr_start, arr_end));
             }
             return Ok(ranges);
         }
@@ -438,7 +511,7 @@ pub fn find_private_findings_redact_ranges(recv: &[u8]) -> Result<Vec<(usize, us
             let str_start = key_abs + q1 + 1;
             if let Ok(str_end) = find_json_string_end(body, str_start) {
                 if str_end > str_start {
-                    ranges.push((body_offset + str_start, body_offset + str_end));
+                    ranges.push((str_start, str_end));
                 }
                 search_from = str_end + 1;
                 continue;
@@ -807,10 +880,22 @@ pub fn parse_verified_llm_response(
 
     let (inner_text, usage) = match provider {
         "google" => {
-            let text = outer
-                .pointer("/candidates/0/content/parts/0/text")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow!("Missing Gemini candidates[0].content.parts[0].text"))?;
+            let parts = outer
+                .pointer("/candidates/0/content/parts")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| anyhow!("Missing Gemini candidates[0].content.parts"))?;
+            let text = parts
+                .iter()
+                .find_map(|p| {
+                    let is_thought = p.get("thought").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !is_thought {
+                        p.get("text").and_then(|v| v.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| parts.first().and_then(|p| p.get("text")).and_then(|v| v.as_str()))
+                .ok_or_else(|| anyhow!("Missing Gemini candidates[0].content.parts[].text"))?;
             let in_tok = outer
                 .pointer("/usageMetadata/promptTokenCount")
                 .and_then(|v| v.as_u64())
@@ -1345,4 +1430,59 @@ pub fn drain_ws_read_buf<S, M, E>(ws: &mut WsByteStream<S, M, E>) -> Vec<u8> {
     let mut out = vec![0u8; len];
     ws.read_buf.copy_to_slice(&mut out);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunked_google_private_findings_redaction_preserves_chunk_framing() {
+        let inner_json = r#"{"severityCounts":{"critical":1,"high":0,"medium":0,"low":0,"info":0},"domainCoverageScore":92,"privateFindings":[{"id":"F-1","severity":"critical","domain":"Auth","title":"Secret Leak","location":"src/app.ts:42","description":"Very sensitive vulnerability details across chunks","remediation":"Rotate secret"}]}"#;
+        let outer = serde_json::json!({
+            "candidates": [{
+                "content": {
+                    "parts": [{ "text": inner_json, "thoughtSignature": "sig" }],
+                    "role": "model"
+                },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 1200,
+                "candidatesTokenCount": 340,
+                "totalTokenCount": 1540
+            }
+        });
+        let raw_json = serde_json::to_vec(&outer).unwrap();
+
+        // Force tiny 47-byte HTTP chunks so both the key and privateFindings array cross many chunk boundaries
+        let mut recv = b"HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=UTF-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n".to_vec();
+        for chunk in raw_json.chunks(47) {
+            recv.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+            recv.extend_from_slice(chunk);
+            recv.extend_from_slice(b"\r\n");
+        }
+        recv.extend_from_slice(b"0\r\n\r\n");
+
+        let redact = find_private_findings_redact_ranges(&recv).expect("find ranges");
+        assert!(redact.len() > 1, "expected multi-chunk split redaction ranges");
+
+        // Simulate Verifier's PartialTranscript: zero out all redacted bytes
+        let mut revealed = recv.clone();
+        for (s, e) in &redact {
+            for b in &mut revealed[*s..*e] {
+                *b = 0;
+            }
+        }
+        let revealed_str = String::from_utf8_lossy(&revealed);
+        assert!(!revealed_str.contains("Secret Leak"));
+        assert!(!revealed_str.contains("Very sensitive vulnerability details"));
+
+        let (counts, coverage, usage) =
+            parse_verified_llm_response("google", &revealed).expect("verifier must parse chunked redacted response");
+        assert_eq!(counts.critical, 1);
+        assert_eq!(coverage, 92);
+        assert_eq!(usage.input_tokens, 1200);
+        assert_eq!(usage.output_tokens, 340);
+    }
 }
