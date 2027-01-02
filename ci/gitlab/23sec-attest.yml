@@ -23,6 +23,7 @@
     SEC23_DRY_RUN: "false"
     SEC23_SANDBOX: "true"
     SEC23_CAPTURE_EVIDENCE: "false"
+    SEC23_SEAL_AUDIT_ARTIFACTS: "false"
     SEC23_EVIDENCE_SINKS: "artifact"
     # Optional long-term encrypted evidence retention (Git orphan branch or S3/R2/GCS bucket):
     # SEC23_EVIDENCE_GIT_BRANCH: "23sec-evidence"
@@ -42,6 +43,7 @@
       - .23security-artifacts/23sec-findings.sarif
       - .23security-artifacts/snapshot-opening-*.json
       - .23security-artifacts/attestation.json
+      - .23security-artifacts/evidence-vault.23sec-vault.enc
 
 23security_attest:
   extends: .23security_attest

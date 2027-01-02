@@ -1651,6 +1651,41 @@ describe("23security-actions core security guarantees", () => {
           config: { sinks: ["s3"], artifactDir: artDir, repoDir: dir, bucketUrl: "s3://acme/audit" },
         }),
       ).rejects.toThrow(/refusing to push an unencrypted evidence vault/i);
+
+      // Sealing private audit artifacts (compliance report, SARIF, zkTLS openings) inside ML-KEM-768 vault
+      const auditOnlyPayload = await collectComplianceEvidence({
+        companySlug: "acme-corp",
+        repository: "acme/app",
+        scmProvider: "github",
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        profiles: ["crest"],
+        includeControlScreenshots: false,
+        extraFiles: [
+          { path: "audit-artifacts/compliance-report.md", contentType: "text/markdown", content: "# Confidential\nF-001 SQLi" },
+          { path: "audit-artifacts/23sec-findings.sarif", contentType: "application/sarif+json", content: '{"runs":[]}' },
+          { path: "audit-artifacts/snapshot-opening-23Sec-V1.0-Gemini.json", contentType: "application/json", content: '{"blinderHex":"abcd"}' },
+        ],
+      });
+      expect(auditOnlyPayload.manifest.controls).toHaveLength(0);
+      expect(auditOnlyPayload.files.map((f) => f.path)).toEqual([
+        "audit-artifacts/compliance-report.md",
+        "audit-artifacts/23sec-findings.sarif",
+        "audit-artifacts/snapshot-opening-23Sec-V1.0-Gemini.json",
+      ]);
+      const { envelope: auditVaultEnv } = sealEvidenceVault(auditOnlyPayload, {
+        publicKeyB64url: kp.publicKeyB64url,
+      });
+      expect(JSON.stringify(auditVaultEnv)).not.toContain("F-001 SQLi");
+      expect(JSON.stringify(auditVaultEnv)).not.toContain("abcd");
+      const openedAudit = openEvidenceVault(auditVaultEnv, {
+        secretKeyB64url: kp.secretKeyB64url,
+        expectedBundleSha256: auditOnlyPayload.manifest.bundleSha256,
+      });
+      expect(openedAudit.valid).toBe(true);
+      const unpackedReport = openedAudit.payload.files.find((f) => f.path === "audit-artifacts/compliance-report.md");
+      expect(Buffer.from(unpackedReport!.contentBase64, "base64").toString("utf8")).toContain("F-001 SQLi");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

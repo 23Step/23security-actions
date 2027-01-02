@@ -19,6 +19,8 @@ export interface EvidenceSinkConfig {
   /** Git orphan branch or separate compliance repo target */
   gitBranch?: string;
   gitRemote?: string;
+  /** Optional HTTPS push token (e.g. SEC23_EVIDENCE_GIT_TOKEN) passed ephemerally via http.extraHeader (never persisted to .git/config) */
+  gitToken?: string;
   /** Cloud object storage target: s3://bucket/prefix, r2://bucket/prefix, gs://bucket/prefix, or https://... */
   bucketUrl?: string;
   s3Endpoint?: string;
@@ -389,10 +391,34 @@ export async function pushEvidenceVaultToBucket(params: {
  * (`23sec-evidence`) using pure Git plumbing — zero working-tree mutations, works
  * identically across GitHub, GitLab, Bitbucket, Azure DevOps, Jenkins, and bare Git.
  */
+function buildEphemeralGitAuthArgs(repoDir: string, remote: string, gitToken?: string): string[] {
+  const token = gitToken?.trim();
+  if (!token) return [];
+  let remoteUrl = remote;
+  if (!/^https?:\/\//i.test(remoteUrl)) {
+    const res = spawnSync("git", ["-c", "safe.directory=*", "remote", "get-url", remote], {
+      cwd: repoDir,
+      encoding: "utf8",
+    });
+    if (res.status === 0) remoteUrl = res.stdout.trim();
+  }
+  const lower = remoteUrl.toLowerCase();
+  const user = lower.includes("gitlab")
+    ? "oauth2"
+    : lower.includes("bitbucket")
+      ? "x-token-auth"
+      : lower.includes("dev.azure.com") || lower.includes("visualstudio.com")
+        ? "pat"
+        : "x-access-token";
+  const basic = Buffer.from(`${user}:${token}`, "utf8").toString("base64");
+  return ["-c", `http.extraHeader=Authorization: Basic ${basic}`];
+}
+
 export function pushEvidenceVaultToGitBranch(params: {
   repoDir: string;
   branch: string;
   remote?: string;
+  gitToken?: string;
   objectPath: string;
   vaultBytes: Buffer;
   commitMessage: string;
@@ -400,6 +426,9 @@ export function pushEvidenceVaultToGitBranch(params: {
 }): EvidenceSinkDeliveryResult {
   const safeBranch = params.branch.trim() || "23sec-evidence";
   const remote = params.remote?.trim() || "origin";
+  const authArgs = buildEphemeralGitAuthArgs(params.repoDir, remote, params.gitToken);
+  const redactToken = (msg: string) =>
+    params.gitToken?.trim() ? msg.split(params.gitToken.trim()).join("[REDACTED]") : msg;
   const git = (args: string[], input?: Buffer | string) =>
     execFileSync("git", ["-c", "safe.directory=*", ...args], {
       cwd: params.repoDir,
@@ -421,10 +450,14 @@ export function pushEvidenceVaultToGitBranch(params: {
 
     // 2. Try fetching existing orphan evidence branch if remote exists (non-fatal on first run)
     if (params.push !== false) {
-      spawnSync("git", ["-c", "safe.directory=*", "fetch", remote, `${safeBranch}:refs/heads/${safeBranch}`], {
-        cwd: params.repoDir,
-        stdio: "ignore",
-      });
+      spawnSync(
+        "git",
+        ["-c", "safe.directory=*", ...authArgs, "fetch", remote, `${safeBranch}:refs/heads/${safeBranch}`],
+        {
+          cwd: params.repoDir,
+          stdio: "ignore",
+        },
+      );
     }
 
     const parentProbe = spawnSync("git", ["-c", "safe.directory=*", "rev-parse", "--verify", `refs/heads/${safeBranch}`], {
@@ -478,10 +511,14 @@ export function pushEvidenceVaultToGitBranch(params: {
       });
 
       if (params.push !== false) {
-        execFileSync("git", ["-c", "safe.directory=*", "push", remote, `refs/heads/${safeBranch}:refs/heads/${safeBranch}`], {
-          cwd: params.repoDir,
-          stdio: ["ignore", "pipe", "pipe"],
-        });
+        execFileSync(
+          "git",
+          ["-c", "safe.directory=*", ...authArgs, "push", remote, `refs/heads/${safeBranch}:refs/heads/${safeBranch}`],
+          {
+            cwd: params.repoDir,
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
       }
 
       return {
@@ -497,7 +534,7 @@ export function pushEvidenceVaultToGitBranch(params: {
       sink: "git",
       ok: false,
       location: `${remote}#${safeBranch}:${params.objectPath}`,
-      error: err instanceof Error ? err.message : String(err),
+      error: redactToken(err instanceof Error ? err.message : String(err)),
     };
   }
 }
@@ -547,6 +584,7 @@ export async function deliverEvidenceVaultToSinks(params: {
           repoDir: params.config.repoDir,
           branch: params.config.gitBranch ?? "23sec-evidence",
           remote: params.config.gitRemote ?? "origin",
+          gitToken: params.config.gitToken,
           objectPath: relativeObjectPath,
           vaultBytes,
           commitMessage: `chore(23security): seal encrypted compliance evidence (${params.envelope.commitSha.slice(0, 10)})`,

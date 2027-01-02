@@ -12,6 +12,7 @@ import { readGitTreeReadOnly } from "../git-snapshot.js";
 import {
   readOptionalCompanyProfile,
   readOptionalRepoRunnerConfig,
+  validateSanitizedRunPayload,
 } from "../sanitizer.js";
 import { runIsolatedSandboxChecks } from "../sandbox.js";
 import {
@@ -96,6 +97,7 @@ async function main(): Promise<void> {
         "  --sandbox <true|false>        Run profile-scoped offline scanners/tests inside secretless sandbox (default: true)",
         "  --repo-test-cmd <cmd>         Optional allowlisted repo test command when a profile enables repo-tests",
         "  --evidence <true|false>       Capture crypto-sealed SOC 2 / ISO 27001 SDLC & Access evidence screenshots",
+        "  --seal-audit-artifacts <bool> Seal private compliance report, SARIF & zkTLS openings inside .23sec-vault.enc",
         "  --evidence-sinks <csv>        Sinks: artifact, git, s3, r2, gcs (default: artifact)",
         "  --evidence-git-branch <name>  Orphan Git branch for sealed vaults (default: 23sec-evidence)",
         "  --evidence-git-remote <url>   Optional remote/dedicated compliance repo URL for Git evidence sink",
@@ -211,6 +213,13 @@ async function main(): Promise<void> {
     env.INPUT_CAPTURE_EVIDENCE ?? env.SEC23_CAPTURE_EVIDENCE,
     runnerConfig?.evidence?.enabled ?? false,
   );
+  const sealAuditArtifacts = parseBoolFlag(
+    cli["seal-audit-artifacts"],
+    env.INPUT_SEAL_AUDIT_ARTIFACTS ?? env.SEC23_SEAL_AUDIT_ARTIFACTS,
+    runnerConfig?.evidence?.sealAuditArtifacts ?? evidenceEnabled,
+  );
+  const vaultEnabled = evidenceEnabled || sealAuditArtifacts;
+  const evidenceGitToken = String(env.SEC23_EVIDENCE_GIT_TOKEN ?? "").trim() || undefined;
   const configuredSinks = parseEvidenceSinks(
     String(cli["evidence-sinks"] ?? env.INPUT_EVIDENCE_SINKS ?? env.SEC23_EVIDENCE_SINKS ?? ""),
   );
@@ -338,10 +347,89 @@ async function main(): Promise<void> {
           })
         : undefined;
 
-    // Step 3B: Optional crypto-sealed SOC 2 / ISO 27001 / SDLC / Access evidence capture
+    // Step 3B: Execute independent Proxy-Mode TLS 1.3 zkTLS multi-model BYOK evaluation (fails fast on score inconsistency)
+    const {
+      sanitizedPayload: rawSanitizedPayload,
+      zktlsReceipts,
+      snapshotOpenings,
+      privateComplianceReportMarkdown,
+      privateComplianceReportSarif,
+    } = await executeAttestationRun({
+      companySlug,
+      repositoryId: preflightAuth.repositoryId,
+      repository: preflight.repository ?? preflightAuth.repository,
+      scmProvider: preflightAuth.scmProvider,
+      commitSha: snapshot.commitSha,
+      treeSha: snapshot.treeSha,
+      profileIds,
+      modelIds,
+      snapshot,
+      env,
+      mode: "zktls",
+      dryRun,
+      reservationId: preflight.reservationId,
+      sandboxMetadata: sandboxOut?.metadata,
+      sandboxTranscriptBody: sandboxOut?.transcriptBody || undefined,
+      verifierWsUrl: dryRun ? undefined : preflight.verifierWsUrl,
+      sessionTickets: dryRun ? undefined : preflight.sessionTickets,
+      evaluator: dryRun ? new DryRunNoOpEvaluator() : new ZkTlsProverEvaluator({ env }),
+    });
+
+    // Persist confidential vulnerability reports & private TLSNotary commitment openings STRICTLY locally
+    mkdirSync(artifactDir, { recursive: true });
+    writeFileSync(join(artifactDir, "compliance-report.md"), privateComplianceReportMarkdown, "utf8");
+    writeFileSync(join(artifactDir, "23sec-findings.sarif"), privateComplianceReportSarif, "utf8");
+    const extraVaultFiles: Array<{ path: string; contentType: string; content: string }> = [];
+    if (sealAuditArtifacts) {
+      extraVaultFiles.push(
+        {
+          path: "audit-artifacts/compliance-report.md",
+          contentType: "text/markdown",
+          content: privateComplianceReportMarkdown,
+        },
+        {
+          path: "audit-artifacts/23sec-findings.sarif",
+          contentType: "application/sarif+json",
+          content: privateComplianceReportSarif,
+        },
+      );
+    }
+    for (const opening of snapshotOpenings) {
+      const safeName = opening.scoreIdentifier.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const openingJson = `${JSON.stringify(opening, null, 2)}\n`;
+      writeFileSync(join(artifactDir, `snapshot-opening-${safeName}.json`), openingJson, "utf8");
+      if (sealAuditArtifacts) {
+        extraVaultFiles.push({
+          path: `audit-artifacts/snapshot-opening-${safeName}.json`,
+          contentType: "application/json",
+          content: openingJson,
+        });
+      }
+    }
+    if (sandboxOut?.opening && sandboxOut.transcriptBody) {
+      const openingJson = `${JSON.stringify(sandboxOut.opening, null, 2)}\n`;
+      writeFileSync(join(artifactDir, "sandbox-transcript.txt"), sandboxOut.transcriptBody, "utf8");
+      writeFileSync(join(artifactDir, "transcript-opening.json"), openingJson, "utf8");
+      if (sealAuditArtifacts) {
+        extraVaultFiles.push(
+          {
+            path: "audit-artifacts/sandbox-transcript.txt",
+            contentType: "text/plain",
+            content: sandboxOut.transcriptBody,
+          },
+          {
+            path: "audit-artifacts/transcript-opening.json",
+            contentType: "application/json",
+            content: openingJson,
+          },
+        );
+      }
+    }
+
+    // Step 3C: Optional crypto-sealed SOC 2 / ISO 27001 evidence screenshots and/or encrypted audit-artifact vault
     let evidenceVaultMeta;
     let evidenceDeliveries: Array<{ sink: string; ok: boolean; location: string; error?: string }> = [];
-    if (evidenceEnabled) {
+    if (vaultEnabled) {
       const evidencePayload = await collectComplianceEvidence({
         companySlug,
         repository: preflight.repository ?? preflightAuth.repository,
@@ -350,22 +438,27 @@ async function main(): Promise<void> {
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
         profiles: profileIds,
+        includeControlScreenshots: evidenceEnabled,
+        extraFiles: extraVaultFiles,
         env,
       });
       const sealed = sealEvidenceVault(evidencePayload, {
         publicKeyB64url: evidencePublicKey,
         passphrase: evidencePassphrase,
       });
+      // Dry runs keep vault delivery strictly local (zero remote Git branch or cloud bucket side effects)
+      const effectiveSinks: EvidenceSinkKind[] = dryRun ? ["artifact"] : evidenceSinks;
       evidenceDeliveries = await deliverEvidenceVaultToSinks({
         envelope: sealed.envelope,
         generatedKeyPair: sealed.generatedKeyPair,
         runTag: `${snapshot.commitSha.slice(0, 12)}-${Date.now()}`,
         config: {
-          sinks: evidenceSinks,
+          sinks: effectiveSinks,
           artifactDir,
           repoDir: workspace,
           gitBranch: evidenceGitBranch,
           gitRemote: evidenceGitRemote,
+          gitToken: evidenceGitToken,
           bucketUrl: evidenceBucketUrl,
           s3Endpoint: evidenceS3Endpoint,
           s3Region: evidenceS3Region,
@@ -387,55 +480,9 @@ async function main(): Promise<void> {
       );
     }
 
-    // Step 3C: Execute independent Proxy-Mode TLS 1.3 zkTLS multi-model BYOK evaluation (fails fast on score inconsistency)
-    const {
-      sanitizedPayload,
-      zktlsReceipts,
-      snapshotOpenings,
-      privateComplianceReportMarkdown,
-      privateComplianceReportSarif,
-    } = await executeAttestationRun({
-      companySlug,
-      repositoryId: preflightAuth.repositoryId,
-      repository: preflight.repository ?? preflightAuth.repository,
-      scmProvider: preflightAuth.scmProvider,
-      commitSha: snapshot.commitSha,
-      treeSha: snapshot.treeSha,
-      profileIds,
-      modelIds,
-      snapshot,
-      env,
-      mode: "zktls",
-      dryRun,
-      reservationId: preflight.reservationId,
-      sandboxMetadata: sandboxOut?.metadata,
-      sandboxTranscriptBody: sandboxOut?.transcriptBody || undefined,
-      evidenceVaultMetadata: evidenceVaultMeta,
-      verifierWsUrl: dryRun ? undefined : preflight.verifierWsUrl,
-      sessionTickets: dryRun ? undefined : preflight.sessionTickets,
-      evaluator: dryRun ? new DryRunNoOpEvaluator() : new ZkTlsProverEvaluator({ env }),
-    });
-
-    // Persist confidential vulnerability reports & private TLSNotary commitment openings STRICTLY locally
-    mkdirSync(artifactDir, { recursive: true });
-    writeFileSync(join(artifactDir, "compliance-report.md"), privateComplianceReportMarkdown, "utf8");
-    writeFileSync(join(artifactDir, "23sec-findings.sarif"), privateComplianceReportSarif, "utf8");
-    for (const opening of snapshotOpenings) {
-      const safeName = opening.scoreIdentifier.replace(/[^a-zA-Z0-9._-]/g, "_");
-      writeFileSync(
-        join(artifactDir, `snapshot-opening-${safeName}.json`),
-        `${JSON.stringify(opening, null, 2)}\n`,
-        "utf8",
-      );
-    }
-    if (sandboxOut?.opening && sandboxOut.transcriptBody) {
-      writeFileSync(join(artifactDir, "sandbox-transcript.txt"), sandboxOut.transcriptBody, "utf8");
-      writeFileSync(
-        join(artifactDir, "transcript-opening.json"),
-        `${JSON.stringify(sandboxOut.opening, null, 2)}\n`,
-        "utf8",
-      );
-    }
+    const sanitizedPayload = evidenceVaultMeta
+      ? validateSanitizedRunPayload({ ...rawSanitizedPayload, evidenceVault: evidenceVaultMeta })
+      : rawSanitizedPayload;
 
     // Step 4: Refresh short-lived OIDC token if running on GitHub Actions (avoids 5-min TTL expiry)
     const submitAuth =
@@ -546,9 +593,12 @@ async function main(): Promise<void> {
             : []),
           ...(evidenceVaultMeta
             ? [
-                `- **Crypto-Sealed Auditor Evidence:** \`${evidenceVaultMeta.encryptionAlg}\` (${evidenceVaultMeta.controlsPassed}/${evidenceVaultMeta.controlsEvaluated} controls passed · sinks: ${evidenceVaultMeta.sinks.join(", ")})`,
+                `- **Crypto-Sealed Auditor Vault:** \`${evidenceVaultMeta.encryptionAlg}\` (${evidenceVaultMeta.controlsPassed}/${evidenceVaultMeta.controlsEvaluated} controls${sealAuditArtifacts ? " + sealed private audit artifacts" : ""} · sinks: ${evidenceVaultMeta.sinks.join(", ")})`,
               ]
             : []),
+          ...evidenceDeliveries
+            .filter((d) => d.ok)
+            .map((d) => `- **Evidence Delivered (${d.sink}):** \`${d.location}\``),
           ...evidenceDeliveries
             .filter((d) => !d.ok)
             .map((d) => `- **Evidence Sink Warning (${d.sink}):** ${d.error ?? "Delivery failed"}`),

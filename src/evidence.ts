@@ -96,6 +96,10 @@ export interface CollectEvidenceOptions {
   commitSha: string;
   treeSha: string;
   profiles: readonly string[];
+  /** Capture SOC 2 / ISO 27001 / SDLC / Access & Identity screenshots & controls (default true). */
+  includeControlScreenshots?: boolean;
+  /** Additional private audit artifacts (compliance-report.md, SARIF, zkTLS openings, sandbox transcripts) to seal inside the encrypted vault. */
+  extraFiles?: ReadonlyArray<{ path: string; contentType: string; content: Buffer | string }>;
   env?: Record<string, string | undefined>;
   fetchImpl?: typeof fetch;
   now?: Date;
@@ -273,9 +277,11 @@ export async function collectComplianceEvidence(
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? fetch;
   const capturedAt = (options.now ?? new Date()).toISOString();
+  const includeControlScreenshots = options.includeControlScreenshots !== false;
   const controls: EvidenceControlRecord[] = [];
   const rawTranscripts: Array<{ name: string; content: string }> = [];
 
+  if (includeControlScreenshots) {
   // 1. Universal Git SDLC Evidence (works offline across ALL 5 SCMs + Jenkins / bare Git)
   const recentLog = runGitSafe(options.repoDir, [
     "log",
@@ -594,6 +600,7 @@ export async function collectComplianceEvidence(
       rawSnapshotSha256: sha256HexBuf(cfRes.rawText),
     });
   }
+  } // end if (includeControlScreenshots)
 
   // Group controls by domain and render deterministic auditor-ready SVG screenshots
   const byDomain = new Map<string, EvidenceControlRecord[]>();
@@ -643,6 +650,19 @@ export async function collectComplianceEvidence(
     });
   }
 
+  for (const extra of options.extraFiles ?? []) {
+    const safePath = extra.path.replace(/^\/+/, "").replace(/\.\./g, "_");
+    if (!safePath) continue;
+    const buf = Buffer.isBuffer(extra.content) ? extra.content : Buffer.from(extra.content, "utf8");
+    files.push({
+      path: safePath,
+      contentType: extra.contentType,
+      sha256: sha256HexBuf(buf),
+      bytes: buf.byteLength,
+      contentBase64: buf.toString("base64"),
+    });
+  }
+
   const frameworks = Array.from(
     new Set([...options.profiles, ...controls.map((c) => c.framework)]),
   ).sort();
@@ -681,15 +701,16 @@ export async function collectComplianceEvidence(
     bundleSha256,
   };
 
-  // Add auditor-ready index.html viewer packet (not altering bundleSha256 or included cleanly)
-  const packetHtml = Buffer.from(renderAuditorPacketHtml(manifest, svgFilenames), "utf8");
-  files.push({
-    path: "auditor-packet.html",
-    contentType: "text/html",
-    sha256: sha256HexBuf(packetHtml),
-    bytes: packetHtml.byteLength,
-    contentBase64: packetHtml.toString("base64"),
-  });
+  if (svgFilenames.length > 0) {
+    const packetHtml = Buffer.from(renderAuditorPacketHtml(manifest, svgFilenames), "utf8");
+    files.push({
+      path: "auditor-packet.html",
+      contentType: "text/html",
+      sha256: sha256HexBuf(packetHtml),
+      bytes: packetHtml.byteLength,
+      contentBase64: packetHtml.toString("base64"),
+    });
+  }
 
   return { manifest, files };
 }
