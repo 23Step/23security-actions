@@ -1082,7 +1082,7 @@ pub fn extract_scores_from_model_json(raw_text: &str) -> Result<(SeverityCounts,
         .unwrap_or(trimmed);
 
     let parsed: Value = serde_json::from_str(stripped)
-        .with_context(|| format!("Failed to parse verified model JSON: {}", &stripped[..stripped.len().min(200)]))?;
+        .with_context(|| format!("Failed to parse verified model JSON: {}", stripped.chars().take(200).collect::<String>()))?;
 
     let counts_val = parsed
         .get("severityCounts")

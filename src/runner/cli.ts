@@ -24,6 +24,11 @@ import {
   sealEvidenceVault,
 } from "../evidence.js";
 import { deliverEvidenceVaultToSinks } from "../evidence-sink.js";
+import {
+  formatGitHubOutputLine,
+  validateGitHubOutputRunId,
+  validateGitHubOutputStatus,
+} from "../security-utils.js";
 import { computeSystemPromptSha256, detectRunnerAuth } from "../zktls.js";
 import {
   DryRunNoOpEvaluator,
@@ -41,7 +46,7 @@ function appendStepSummary(env: Record<string, string | undefined>, lines: strin
 
 function appendGitHubOutput(env: Record<string, string | undefined>, key: string, value: string): void {
   if (env.GITHUB_OUTPUT) {
-    writeFileSync(env.GITHUB_OUTPUT, `${key}=${value}\n`, { flag: "a" });
+    writeFileSync(env.GITHUB_OUTPUT, formatGitHubOutputLine(key, value), { flag: "a" });
   }
 }
 
@@ -153,10 +158,12 @@ async function main(): Promise<void> {
 
   // Pinned official platform origin (only overridable in explicit local testing when SEC23_LOCAL_DEV_API is loopback)
   let platformApiOrigin = "https://api.23security.io";
+  let isLocalDevLoopback = false;
   if (env.SEC23_LOCAL_DEV_API) {
     const parsedDev = new URL(env.SEC23_LOCAL_DEV_API);
     if (parsedDev.hostname === "127.0.0.1" || parsedDev.hostname === "localhost") {
       platformApiOrigin = parsedDev.origin;
+      isLocalDevLoopback = true;
     } else {
       throw new Error("Anti-tampering violation: SEC23_LOCAL_DEV_API may only point to localhost/127.0.0.1.");
     }
@@ -229,18 +236,17 @@ async function main(): Promise<void> {
     configuredSinks.length > 0
       ? configuredSinks
       : (runnerConfig?.evidence?.sinks ?? ["artifact"]);
+  // Never source credential-bearing remote URLs/endpoints from untrusted repository configuration files (.23security.json)
   const evidenceBucketUrl = String(
     cli["evidence-bucket-url"] ??
       env.INPUT_EVIDENCE_BUCKET_URL ??
       env.SEC23_EVIDENCE_BUCKET_URL ??
-      runnerConfig?.evidence?.bucketUrl ??
       "",
   ).trim() || undefined;
   const evidenceS3Endpoint = String(
     cli["evidence-s3-endpoint"] ??
       env.INPUT_EVIDENCE_S3_ENDPOINT ??
       env.SEC23_EVIDENCE_S3_ENDPOINT ??
-      runnerConfig?.evidence?.s3Endpoint ??
       "",
   ).trim() || undefined;
   const evidenceS3Region = String(
@@ -261,7 +267,6 @@ async function main(): Promise<void> {
     cli["evidence-git-remote"] ??
       env.INPUT_EVIDENCE_GIT_REMOTE ??
       env.SEC23_EVIDENCE_GIT_REMOTE ??
-      runnerConfig?.evidence?.gitRemote ??
       "",
   ).trim() || undefined;
   const evidencePublicKey = String(
@@ -474,6 +479,12 @@ async function main(): Promise<void> {
     let evidenceVaultMeta;
     let evidenceDeliveries: Array<{ sink: string; ok: boolean; deferred?: boolean; location: string; error?: string }> = [];
     if (vaultEnabled) {
+      const isCiEnv = env.GITHUB_ACTIONS === "true" || env.CI === "true";
+      if (isCiEnv && !evidencePublicKey && !evidencePassphrase) {
+        throw new Error(
+          "Missing SEC23_EVIDENCE_PUBLIC_KEY in CI: refusing to auto-generate a private ML-KEM-768 decryption key inside CI artifacts alongside the encrypted vault. Generate a keypair offline (`23sec-verify keygen-evidence --out ./evidence-key.jwk`) and set SEC23_EVIDENCE_PUBLIC_KEY.",
+        );
+      }
       const evidencePayload = await collectComplianceEvidence({
         companySlug,
         repository: preflight.repository ?? preflightAuth.repository,
@@ -504,6 +515,8 @@ async function main(): Promise<void> {
           gitRemote: evidenceGitRemote,
           gitToken: evidenceGitToken,
           deferGitPushWhenUnauthenticated: env.GITHUB_ACTIONS === "true",
+          isCi: isCiEnv,
+          allowLoopbackHttp: isLocalDevLoopback,
           bucketUrl: evidenceBucketUrl,
           s3Endpoint: evidenceS3Endpoint,
           s3Region: evidenceS3Region,
@@ -602,8 +615,8 @@ async function main(): Promise<void> {
       );
     }
 
-    appendGitHubOutput(env, "run_id", result.runId);
-    appendGitHubOutput(env, "status", result.status);
+    appendGitHubOutput(env, "run_id", validateGitHubOutputRunId(result.runId));
+    appendGitHubOutput(env, "status", validateGitHubOutputStatus(result.status));
 
     const portalUrl = result.portalUrl ?? `https://23security.io/portal/${encodeURIComponent(companySlug)}`;
     const summaryLines = dryRun

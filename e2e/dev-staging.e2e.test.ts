@@ -670,6 +670,7 @@ describe("23security-actions Dev/Staging E2E Suite (Real Rust zkTLS + Real Gemin
         join(artDir, "attestation.json"),
         "--jwks",
         `http://127.0.0.1:${platformPort}/.well-known/23sec-jwks.json`,
+        "--allow-insecure-http",
         "--require-pqc",
         "--verify-git",
         repoDir,
@@ -798,10 +799,36 @@ describe("23security-actions Dev/Staging E2E Suite (Real Rust zkTLS + Real Gemin
     expect(state.remainingCredits).toBe(2);
   });
 
-  it("defers unauthenticated HTTPS origin git sink cleanly in read-only GitHub Actions without fatal error", async () => {
+  it("defers unauthenticated HTTPS origin git sink cleanly in read-only GitHub Actions and fails closed without SEC23_EVIDENCE_PUBLIC_KEY", async () => {
     const { repoDir } = createFixtureRepo("gh-readonly", {
       remoteUrl: "https://github.com/23Step/e2e-readonly-fixture.git",
     });
+
+    // F-009: In CI, omitting SEC23_EVIDENCE_PUBLIC_KEY must fail closed (never bundle auto-generated private key in CI artifacts)
+    const missingKeyRes = await runNodeCli(RUNNER_CLI, ["attest", "--dry-run"], {
+      cwd: repoDir,
+      env: {
+        PATH: process.env.PATH,
+        HOME: process.env.HOME,
+        GITHUB_ACTIONS: "true",
+        SEC23_LOCAL_DEV_API: `http://127.0.0.1:${platformPort}`,
+        SEC23_RUN_TOKEN: "23sec_rt_dev_staging_token",
+        INPUT_REPOSITORY: "23step/e2e-fixture-app",
+        INPUT_REPOSITORY_ID: "23step/e2e-fixture-app",
+        SEC23_COMPANY_SLUG: "dev-e2e-corp",
+        SEC23_PROFILES: "crest",
+        SEC23_MODELS: "gemini",
+        SEC23_CAPTURE_EVIDENCE: "true",
+        SEC23_EVIDENCE_SINKS: "artifact,git",
+      },
+    });
+    expect(missingKeyRes.exitCode).not.toBe(0);
+    expect(missingKeyRes.stderr).toContain("SEC23_EVIDENCE_PUBLIC_KEY");
+
+    const keygenRes = await runNodeCli(VERIFY_CLI, ["keygen-evidence"], { cwd: repoDir, env: process.env });
+    expect(keygenRes.exitCode, keygenRes.stderr).toBe(0);
+    const { publicKeyB64url } = JSON.parse(keygenRes.stdout) as { publicKeyB64url: string };
+
     const runRes = await runNodeCli(RUNNER_CLI, ["attest", "--dry-run"], {
       cwd: repoDir,
       env: {
@@ -817,6 +844,7 @@ describe("23security-actions Dev/Staging E2E Suite (Real Rust zkTLS + Real Gemin
         SEC23_MODELS: "gemini",
         SEC23_CAPTURE_EVIDENCE: "true",
         SEC23_EVIDENCE_SINKS: "artifact,git",
+        SEC23_EVIDENCE_PUBLIC_KEY: publicKeyB64url,
       },
     });
     expect(runRes.exitCode, runRes.stderr).toBe(0);

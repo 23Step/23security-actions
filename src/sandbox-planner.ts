@@ -178,6 +178,7 @@ export async function proposeLlmSandboxChecks(params: {
   snapshot: RepoSnapshot;
   baselineResults: readonly SandboxCommandResult[];
   hasNodeModules: boolean;
+  timeoutMs?: number;
   fetchImpl?: typeof fetch;
 }): Promise<LlmSandboxPlan> {
   const { model, profiles, snapshot, baselineResults, hasNodeModules } = params;
@@ -199,7 +200,7 @@ export async function proposeLlmSandboxChecks(params: {
   });
 
   const fetchFn = params.fetchImpl ?? fetch;
-  const signal = AbortSignal.timeout(30_000);
+  const signal = AbortSignal.timeout(params.timeoutMs ?? 90_000);
   let response: Response;
 
   if (model.provider === "google") {
@@ -216,6 +217,7 @@ export async function proposeLlmSandboxChecks(params: {
         generationConfig: {
           responseMimeType: "application/json",
           responseJsonSchema: GEMINI_SANDBOX_PLAN_JSON_SCHEMA,
+          thinkingConfig: { thinkingLevel: "LOW" },
           maxOutputTokens: 4096,
           temperature: 0,
         },

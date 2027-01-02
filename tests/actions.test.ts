@@ -1,8 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, mkdirSync, readFileSync, statSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { webcrypto } from "node:crypto";
+import { join, resolve } from "node:path";
+import { createCipheriv, randomBytes, scryptSync, webcrypto } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -38,18 +38,34 @@ import {
 } from "../src/sandbox.js";
 import { proposeLlmSandboxChecks } from "../src/sandbox-planner.js";
 import {
+  SCRYPT_HARDENED_PARAMS,
   buildSanitizedEvidenceVaultMetadata,
   collectComplianceEvidence,
+  extractEvidenceVaultToDirectory,
   generateEvidenceKeyPair,
   openEvidenceVault,
   sealEvidenceVault,
+  type SealedEvidenceVaultEnvelope,
 } from "../src/evidence.js";
 import {
+  buildEphemeralGitAuthEnv,
   deliverEvidenceVaultToSinks,
   parseEvidenceBucketTarget,
   pushEvidenceVaultToBucket,
   pushEvidenceVaultToGitBranch,
 } from "../src/evidence-sink.js";
+import {
+  assertSafeHttpsEndpointUrl,
+  assertSafePublicHostname,
+  encodeUrlPathSegments,
+  formatGitHubOutputLine,
+  gitSafeDirArgs,
+  resolveSafeVaultExtractPath,
+  validateEvidenceGitBranch,
+  validateEvidenceGitRemote,
+  validateGitHubOutputRunId,
+  validateGitHubOutputStatus,
+} from "../src/security-utils.js";
 import {
   computeSystemPromptSha256,
   detectRunnerAuth,
@@ -1802,8 +1818,12 @@ describe("23security-actions core security guarantees", () => {
         snapshot: snap,
         baselineResults: [],
         hasNodeModules: false,
-        fetchImpl: async (url) => {
+        fetchImpl: async (url, init) => {
           expect(String(url)).toContain("https://generativelanguage.googleapis.com/");
+          const reqPayload = JSON.parse(String(init?.body ?? "{}")) as {
+            generationConfig?: { thinkingConfig?: { thinkingLevel?: string } };
+          };
+          expect(reqPayload.generationConfig?.thinkingConfig?.thinkingLevel).toBe("LOW");
           return new Response(
             JSON.stringify({
               candidates: [
@@ -1913,5 +1933,329 @@ describe("23security-actions core security guarantees", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
+
+  it("remediates CREST audit findings F-001 through F-013 (path traversal, Git/URL/output injection, vault integrity, hardened scrypt, CI key hygiene, and pinned supply chain)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-hardening-"));
+    try {
+      // --- F-001: Path traversal blocked during vault extraction ---
+      const outDir = join(dir, "extracted");
+      expect(() => resolveSafeVaultExtractPath(outDir, "../evil.txt")).toThrow(/traversal/i);
+      expect(() => resolveSafeVaultExtractPath(outDir, "a/../../etc/passwd")).toThrow(/traversal/i);
+      expect(() => resolveSafeVaultExtractPath(outDir, "/etc/passwd")).toThrow(/absolute/i);
+      expect(() => resolveSafeVaultExtractPath(outDir, "C:\\Windows\\system.ini")).toThrow(/backslash/i);
+      expect(() => resolveSafeVaultExtractPath(outDir, "sub\\..\\evil.txt")).toThrow(/backslash/i);
+      expect(() => resolveSafeVaultExtractPath(outDir, "safe\x00.txt")).toThrow(/control|null/i);
+      expect(resolveSafeVaultExtractPath(outDir, "audit-artifacts/compliance-report.md")).toBe(
+        resolve(outDir, "audit-artifacts/compliance-report.md"),
+      );
+
+      // --- F-002 & F-004: Strict Git branch/remote validation & env-based GIT_CONFIG_* auth (never argv) ---
+      expect(validateEvidenceGitBranch("23sec-evidence")).toBe("23sec-evidence");
+      expect(validateEvidenceGitBranch("compliance/23sec-vault.v1")).toBe("compliance/23sec-vault.v1");
+      for (const badBranch of ["--upload-pack=id", "-f", "main", "MAIN", "master", "a..b", "foo@{1}", "bad.lock", "a//b"]) {
+        expect(() => validateEvidenceGitBranch(badBranch)).toThrow(/invalid evidence git branch/i);
+      }
+
+      expect(validateEvidenceGitRemote("origin")).toBe("origin");
+      expect(validateEvidenceGitRemote("https://github.com/acme/vault.git")).toBe("https://github.com/acme/vault.git");
+      expect(validateEvidenceGitRemote("https://gitlab.com/acme/vault.git")).toBe("https://gitlab.com/acme/vault.git");
+      for (const badRemote of [
+        "--upload-pack=id",
+        "ext::sh -c id",
+        "file:///tmp/evil.git",
+        "http://github.com/acme/vault.git",
+        "https://evil.attacker.example/steal.git",
+        "https://user:pass@github.com/acme/vault.git",
+      ]) {
+        expect(() => validateEvidenceGitRemote(badRemote)).toThrow();
+      }
+
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+      execFileSync("git", ["config", "user.email", "sec@acme.example"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "Sec Bot"], { cwd: dir });
+      writeFileSync(join(dir, "README.md"), "# Test\n");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+
+      // Untrusted origin refuses token attachment (prevents exfiltration via repo .git/config)
+      execFileSync("git", ["remote", "add", "origin", "https://evil.attacker.example/repo.git"], { cwd: dir });
+      expect(() =>
+        buildEphemeralGitAuthEnv({ repoDir: dir, remote: "origin", gitToken: "ghp_super_secret" }),
+      ).toThrow(/untrusted/i);
+
+      // Allowlisted origin attaches auth via GIT_CONFIG_* env vars and cleanly increments existing GIT_CONFIG_COUNT
+      execFileSync("git", ["remote", "set-url", "origin", "https://github.com/acme/vault.git"], { cwd: dir });
+      const authEnv = buildEphemeralGitAuthEnv({
+        repoDir: dir,
+        remote: "origin",
+        gitToken: "ghp_super_secret",
+        baseEnv: {
+          GIT_CONFIG_COUNT: "1",
+          GIT_CONFIG_KEY_0: "core.autocrlf",
+          GIT_CONFIG_VALUE_0: "false",
+        },
+      });
+      expect(authEnv.env.GIT_CONFIG_COUNT).toBe("2");
+      expect(authEnv.env.GIT_CONFIG_KEY_1).toBe("http.extraHeader");
+      expect(authEnv.env.GIT_CONFIG_VALUE_1).toMatch(/^Authorization: Basic /);
+      expect(
+        Buffer.from(authEnv.env.GIT_CONFIG_VALUE_1!.replace("Authorization: Basic ", ""), "base64").toString("utf8"),
+      ).toBe("x-access-token:ghp_super_secret");
+
+      // Pushing to disallowed branch or remote returns ok: false
+      const badPush = pushEvidenceVaultToGitBranch({
+        repoDir: dir,
+        branch: "main",
+        objectPath: "evidence/acme/2027-01-02/test.enc",
+        vaultBytes: Buffer.from("{}"),
+        commitMessage: "blocked",
+        push: false,
+      });
+      expect(badPush.ok).toBe(false);
+      expect(badPush.error).toMatch(/invalid evidence git branch/i);
+
+      // --- F-003, F-009 & F-011: Full vault attestation, unencrypted opt-in, hardened scrypt + legacy compat, CI key guard ---
+      const snap = readGitTreeReadOnly({ rootDir: dir });
+      const payload = await collectComplianceEvidence({
+        companySlug: "acme-corp",
+        repository: "acme/app",
+        scmProvider: "github",
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        profiles: ["crest"],
+      });
+      // F-003: auditor-packet.html MUST be in manifest.files before bundleSha256 is computed
+      expect(payload.manifest.files.some((f) => f.path === "auditor-packet.html")).toBe(true);
+      expect(payload.files.length).toBe(payload.manifest.files.length);
+
+      // F-003: unencrypted NONE envelope rejected by default, allowed only with explicit opt-in
+      const { envelope: noneEnv } = sealEvidenceVault(payload, { allowUnencryptedLocal: true });
+      expect(() => openEvidenceVault(noneEnv)).toThrow(/allowUnencrypted/i);
+      expect(openEvidenceVault(noneEnv, { allowUnencrypted: true }).valid).toBe(true);
+
+      // F-003: tampering auditor-packet.html OR injecting an unlisted file fails openEvidenceVault
+      const kp = generateEvidenceKeyPair();
+      const tamperedHtmlPayload = structuredClone(payload);
+      const htmlFile = tamperedHtmlPayload.files.find((f) => f.path === "auditor-packet.html")!;
+      htmlFile.contentBase64 = Buffer.from("<script>alert(1)</script>", "utf8").toString("base64");
+      const { envelope: tamperedHtmlEnv } = sealEvidenceVault(tamperedHtmlPayload, {
+        publicKeyB64url: kp.publicKeyB64url,
+      });
+      const tamperedHtmlOpened = openEvidenceVault(tamperedHtmlEnv, { secretKeyB64url: kp.secretKeyB64url });
+      expect(tamperedHtmlOpened.valid).toBe(false);
+      expect(tamperedHtmlOpened.errors.some((e) => /auditor-packet\.html/i.test(e))).toBe(true);
+
+      const extraFilePayload = structuredClone(payload);
+      extraFilePayload.files.push({
+        path: "unlisted-evil.txt",
+        contentType: "text/plain",
+        sha256: "sha256:" + "0".repeat(64),
+        bytes: 4,
+        contentBase64: Buffer.from("evil", "utf8").toString("base64"),
+      });
+      const { envelope: extraFileEnv } = sealEvidenceVault(extraFilePayload, { publicKeyB64url: kp.publicKeyB64url });
+      const extraFileOpened = openEvidenceVault(extraFileEnv, { secretKeyB64url: kp.secretKeyB64url });
+      expect(extraFileOpened.valid).toBe(false);
+      expect(extraFileOpened.errors.some((e) => /unlisted extra/i.test(e))).toBe(true);
+
+      // F-001: extractEvidenceVaultToDirectory rejects traversal payload even if somehow constructed
+      const traversalPayload = structuredClone(payload);
+      traversalPayload.files.push({
+        path: "../escape.txt",
+        contentType: "text/plain",
+        sha256: "sha256:" + "0".repeat(64),
+        bytes: 3,
+        contentBase64: Buffer.from("bad", "utf8").toString("base64"),
+      });
+      expect(() => extractEvidenceVaultToDirectory(outDir, traversalPayload)).toThrow(/traversal/i);
+
+      // F-011: Hardened scrypt (N=131072, r=8, p=1) + accurate AES-256-GCM-SCRYPT label
+      const { envelope: scryptEnv } = sealEvidenceVault(payload, { passphrase: "correct-horse-battery-staple" });
+      expect(scryptEnv.encryptionAlg).toBe("AES-256-GCM-SCRYPT");
+      expect(scryptEnv.kdfParams).toEqual({
+        N: SCRYPT_HARDENED_PARAMS.N,
+        r: SCRYPT_HARDENED_PARAMS.r,
+        p: SCRYPT_HARDENED_PARAMS.p,
+      });
+      const openedScrypt = openEvidenceVault(scryptEnv, {
+        passphrase: "correct-horse-battery-staple",
+        expectedBundleSha256: scryptEnv.bundleSha256,
+      });
+      expect(openedScrypt.valid).toBe(true);
+      const vaultMetaScrypt = buildSanitizedEvidenceVaultMetadata(scryptEnv, ["artifact"]);
+      expect(vaultMetaScrypt.encryptionAlg).toBe("AES-256-GCM-SCRYPT");
+
+      // F-011: Legacy AES-256-GCM-PBKDF2 vault without kdfParams (Node default N=16384) still decrypts cleanly
+      const legacySalt = randomBytes(16);
+      const legacyIv = randomBytes(12);
+      const legacyKey = scryptSync("legacy-passphrase", legacySalt, 32);
+      const legacyAad = Buffer.from(payload.manifest.bundleSha256, "utf8");
+      const legacyCipher = createCipheriv("aes-256-gcm", legacyKey, legacyIv);
+      legacyCipher.setAAD(legacyAad);
+      const legacyCt = Buffer.concat([legacyCipher.update(Buffer.from(JSON.stringify(payload), "utf8")), legacyCipher.final()]);
+      const legacyEnvelope: SealedEvidenceVaultEnvelope = {
+        envelopeVersion: "23sec.sealed-vault.v1",
+        encryptionAlg: "AES-256-GCM-PBKDF2",
+        bundleSha256: payload.manifest.bundleSha256,
+        capturedAt: payload.manifest.capturedAt,
+        companySlug: payload.manifest.companySlug,
+        repository: payload.manifest.repository,
+        commitSha: payload.manifest.commitSha,
+        treeSha: payload.manifest.treeSha,
+        controlsEvaluated: payload.manifest.controls.length,
+        controlsPassed: 0,
+        controlsFailed: 0,
+        frameworks: payload.manifest.frameworks,
+        kdfSaltB64url: legacySalt.toString("base64url"),
+        ivB64url: legacyIv.toString("base64url"),
+        authTagB64url: legacyCipher.getAuthTag().toString("base64url"),
+        ciphertextB64url: legacyCt.toString("base64url"),
+      };
+      expect(openEvidenceVault(legacyEnvelope, { passphrase: "legacy-passphrase" }).valid).toBe(true);
+
+      // F-009: Auto-generated private key fails closed in CI and uses mode 0o600 in local non-CI dev mode
+      const { envelope: autoEnv, generatedKeyPair } = sealEvidenceVault(payload);
+      expect(generatedKeyPair).toBeDefined();
+      await expect(
+        deliverEvidenceVaultToSinks({
+          envelope: autoEnv,
+          generatedKeyPair,
+          runTag: "ci-block",
+          config: { sinks: ["artifact"], artifactDir: join(dir, "ci-art"), repoDir: dir, isCi: true },
+        }),
+      ).rejects.toThrow(/SEC23_EVIDENCE_PUBLIC_KEY/i);
+
+      const localArtDir = join(dir, "local-art");
+      await deliverEvidenceVaultToSinks({
+        envelope: autoEnv,
+        generatedKeyPair,
+        runTag: "local-dev",
+        config: { sinks: ["artifact"], artifactDir: localArtDir, repoDir: dir, isCi: false },
+      });
+      const keyMode = statSync(join(localArtDir, "evidence-decryption-key.jwk")).mode & 0o777;
+      expect(keyMode).toBe(0o600);
+
+      // --- F-005: Strict HTTPS + SSRF hostname validation & URL path segment encoding ---
+      for (const badUrl of [
+        "http://s3.amazonaws.com",
+        "https://169.254.169.254/latest/meta-data",
+        "https://127.0.0.1:9000",
+        "https://localhost:9000",
+        "https://10.0.0.5",
+        "https://172.16.0.1",
+        "https://192.168.1.10",
+        "https://[::1]:9000",
+        "https://[fd00::1]",
+        "https://[::ffff:169.254.169.254]",
+        "https://user:pass@s3.example.com",
+      ]) {
+        expect(() => assertSafeHttpsEndpointUrl(badUrl, "test")).toThrow();
+        expect(() => parseEvidenceBucketTarget({ bucketUrl: "s3://acme-bucket/p", s3Endpoint: badUrl })).toThrow();
+      }
+      // Explicit loopback opt-in works strictly for loopback hosts
+      expect(
+        parseEvidenceBucketTarget({
+          bucketUrl: "s3://acme-bucket/p",
+          s3Endpoint: "http://127.0.0.1:9000",
+          allowLoopbackHttp: true,
+        }).endpointOrigin,
+      ).toBe("http://127.0.0.1:9000");
+
+      for (const badHost of ["169.254.169.254", "localhost", "evil.com/api", "user@acme.okta.com", "acme.okta.com:8443"]) {
+        expect(() => assertSafePublicHostname(badHost, "SEC23_OKTA_DOMAIN")).toThrow();
+      }
+      expect(assertSafePublicHostname("acme.okta.com", "SEC23_OKTA_DOMAIN")).toBe("acme.okta.com");
+      expect(encodeUrlPathSegments("acme/repo name")).toBe("acme/repo%20name");
+      expect(() => encodeUrlPathSegments("acme/../other")).toThrow();
+
+      await expect(
+        collectComplianceEvidence({
+          companySlug: "acme-corp",
+          repository: "acme/app",
+          scmProvider: "github",
+          repoDir: dir,
+          commitSha: snap.commitSha,
+          treeSha: snap.treeSha,
+          profiles: ["soc2-type2"],
+          env: { SEC23_OKTA_DOMAIN: "169.254.169.254", SEC23_OKTA_READONLY_TOKEN: "tok" },
+        }),
+      ).rejects.toThrow(/SEC23_OKTA_DOMAIN/i);
+
+      await expect(
+        collectComplianceEvidence({
+          companySlug: "acme-corp",
+          repository: "gitlab.com/acme/app",
+          scmProvider: "gitlab",
+          repoDir: dir,
+          commitSha: snap.commitSha,
+          treeSha: snap.treeSha,
+          profiles: ["soc2-type2"],
+          env: {
+            SEC23_GITLAB_READONLY_TOKEN: "gl_tok",
+            CI_PROJECT_ID: "42",
+            CI_API_V4_URL: "http://gitlab.internal/api/v4",
+          },
+        }),
+      ).rejects.toThrow(/CI_API_V4_URL/i);
+
+      // --- F-006 & F-007: Workspace-scoped safe.directory, non-root pinned Dockerfile, pinned CI actions ---
+      const safeDirArgs = gitSafeDirArgs(dir);
+      expect(safeDirArgs[0]).toBe("-c");
+      expect(safeDirArgs[1]).not.toBe("safe.directory=*");
+      expect(safeDirArgs[1]).toMatch(/^safe\.directory=\//);
+
+      const repoRoot = resolve(import.meta.dirname, "..");
+      const dockerfile = readFileSync(join(repoRoot, "Dockerfile"), "utf8");
+      const fromLines = dockerfile.split(/\r?\n/).filter((l) => l.startsWith("FROM "));
+      expect(fromLines.length).toBeGreaterThanOrEqual(4);
+      for (const line of fromLines) {
+        expect(line).toMatch(/@sha256:[a-f0-9]{64}/);
+      }
+      expect(dockerfile).not.toContain("safe.directory '*'");
+      expect(dockerfile).toMatch(/^USER sec23runner$/m);
+      expect(dockerfile).toMatch(/^HEALTHCHECK /m);
+
+      for (const wf of ["publish-runner.yml", "e2e-dev-staging.yml", "23sec-attest.yml", "23sec-publish.yml"]) {
+        const yml = readFileSync(join(repoRoot, ".github", "workflows", wf), "utf8");
+        const usesLines = yml.split(/\r?\n/).filter((l) => /^\s*uses:\s*/.test(l));
+        for (const u of usesLines) {
+          expect(u, `Unpinned action in ${wf}: ${u}`).toMatch(/@[a-f0-9]{40}\b/);
+        }
+      }
+      const prodWf = readFileSync(join(repoRoot, ".github", "workflows", "23security.yml"), "utf8");
+      expect(prodWf).toContain("AES-256-GCM-SCRYPT");
+      expect(prodWf).toContain('"$BRANCH_LOWER" == "main"');
+
+      // F-002 / F-004 / F-005: verify runner CLI never reads untrusted remote/bucket/endpoint from repo config and sink never puts auth in argv
+      const cliSource = readFileSync(join(repoRoot, "src", "runner", "cli.ts"), "utf8");
+      expect(cliSource).not.toContain("runnerConfig?.evidence?.gitRemote");
+      expect(cliSource).not.toContain("runnerConfig?.evidence?.bucketUrl");
+      expect(cliSource).not.toContain("runnerConfig?.evidence?.s3Endpoint");
+      const sinkSource = readFileSync(join(repoRoot, "src", "evidence-sink.ts"), "utf8");
+      expect(sinkSource).not.toContain("http.extraHeader=Authorization:");
+
+      // --- F-013: GITHUB_OUTPUT injection & plaintext http:// JWKS rejection ---
+      expect(validateGitHubOutputRunId("run_d87e18907ca046ff")).toBe("run_d87e18907ca046ff");
+      expect(() => validateGitHubOutputRunId("run_abc\nstatus=published")).toThrow(/GITHUB_OUTPUT/i);
+      expect(() => validateGitHubOutputRunId("not_a_run")).toThrow(/GITHUB_OUTPUT/i);
+      expect(validateGitHubOutputStatus("pending_approval")).toBe("pending_approval");
+      expect(() => validateGitHubOutputStatus("published\nfoo=bar")).toThrow(/GITHUB_OUTPUT/i);
+      expect(formatGitHubOutputLine("run_id", "run_1234")).toBe("run_id=run_1234\n");
+      expect(() => formatGitHubOutputLine("run_id", "abc\ndef")).toThrow(/newline/i);
+
+      const dummyBundlePath = join(dir, "bundle.json");
+      writeFileSync(dummyBundlePath, JSON.stringify({ bundles: [] }), "utf8");
+      const verifyCliRes = spawnSync(
+        process.execPath,
+        [join(repoRoot, "dist", "cli", "verify.js"), dummyBundlePath, "--jwks", "http://example.com/jwks.json"],
+        { encoding: "utf8" },
+      );
+      expect(verifyCliRes.status).not.toBe(0);
+      expect(verifyCliRes.stderr).toMatch(/insecure plaintext http:\/\//i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

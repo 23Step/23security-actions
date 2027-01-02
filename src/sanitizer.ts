@@ -161,7 +161,7 @@ export const SanitizedSandboxMetadataSchema = z
 export const SanitizedEvidenceVaultMetadataSchema = z
   .object({
     bundleSha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
-    encryptionAlg: z.enum(["ML-KEM-768-AES-256-GCM", "AES-256-GCM-PBKDF2", "NONE"]),
+    encryptionAlg: z.enum(["ML-KEM-768-AES-256-GCM", "AES-256-GCM-SCRYPT", "AES-256-GCM-PBKDF2", "NONE"]),
     controlsEvaluated: z.number().int().min(0).max(10000),
     controlsPassed: z.number().int().min(0).max(10000),
     controlsFailed: z.number().int().min(0).max(10000),

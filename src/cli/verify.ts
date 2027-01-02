@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import { JwksDocument, SignedAttestationBundle, verifySignedAttestationBundle } from "../crypto.js";
 import {
   type MlKem768EvidenceKeyPair,
   type SealedEvidenceVaultEnvelope,
+  extractEvidenceVaultToDirectory,
   generateEvidenceKeyPair,
   openEvidenceVault,
 } from "../evidence.js";
@@ -13,8 +14,20 @@ import {
   verifyGitRepositoryAgainstOpening,
 } from "../git-snapshot.js";
 
-async function loadJson(source: string): Promise<unknown> {
-  if (source.startsWith("https://") || source.startsWith("http://")) {
+async function loadJson(source: string, options?: { allowInsecureHttp?: boolean }): Promise<unknown> {
+  if (source.startsWith("http://")) {
+    if (!options?.allowInsecureHttp) {
+      throw new Error(
+        `Refusing insecure plaintext http:// URL "${source}". Use https:// or pass --allow-insecure-http explicitly for local development.`,
+      );
+    }
+    const res = await fetch(source);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch ${source}: HTTP ${res.status}`);
+    }
+    return res.json();
+  }
+  if (source.startsWith("https://")) {
     const res = await fetch(source);
     if (!res.ok) {
       throw new Error(`Failed to fetch ${source}: HTTP ${res.status}`);
@@ -83,6 +96,8 @@ async function main(): Promise<void> {
 
   const bundleArg = firstArg;
   const requirePqc = args.includes("--require-pqc");
+  const allowInsecureHttp = args.includes("--allow-insecure-http");
+  const allowUnencrypted = args.includes("--allow-unencrypted");
   const jwksSource =
     getFlagValue(args, "--jwks") ?? "https://api.23security.io/.well-known/23sec-jwks.json";
   const verifyGitDir = getFlagValue(args, "--verify-git");
@@ -103,7 +118,8 @@ async function main(): Promise<void> {
         "  23sec-verify keygen-evidence [--out ./evidence-key.jwk]",
         "",
         "Options:",
-        "  --jwks <path-or-url>          JWKS endpoint or local JSON file (default: https://api.23security.io/.well-known/23sec-jwks.json)",
+        "  --jwks <path-or-url>          HTTPS JWKS endpoint or local JSON file (default: https://api.23security.io/.well-known/23sec-jwks.json)",
+        "  --allow-insecure-http         Allow plaintext http:// URLs for --jwks (local development only)",
         "  --require-pqc                 Reject legacy Ed25519 signatures (enforce NIST FIPS 204 ML-DSA-87)",
         "  --verify-git <repo-dir>       Verify Git commit/tree hash & zkTLS snapshot commitment against a local Git checkout",
         "  --opening <opening.json>      Private snapshot-opening JSON (blinder) for deterministic commitment verification",
@@ -112,14 +128,15 @@ async function main(): Promise<void> {
         "  --model <score-id>            Verify only a specific bundle when attestation.json contains multiple models",
         "  --open-evidence <vault.enc>   Decrypt & cryptographically verify a sealed SOC 2 / ISO 27001 evidence vault against the attestation",
         "  --evidence-key <jwk-or-b64>   ML-KEM-768 private key file (.jwk) or base64url string for --open-evidence",
-        "  --evidence-passphrase <pass>  Passphrase for AES-256-GCM-PBKDF2 sealed evidence vaults",
+        "  --evidence-passphrase <pass>  Passphrase for AES-256-GCM-SCRYPT / legacy AES-256-GCM-PBKDF2 sealed evidence vaults",
+        "  --allow-unencrypted           Explicitly opt in to opening encryptionAlg=NONE evidence vaults (local dev only)",
         "  --out-dir <dir>               Directory to write decrypted auditor screenshots & HTML packet",
       ].join("\n"),
     );
     process.exit(bundleArg ? 0 : 1);
   }
 
-  const rawBundleDoc = await loadJson(bundleArg);
+  const rawBundleDoc = await loadJson(bundleArg, { allowInsecureHttp });
   let bundles = extractBundles(rawBundleDoc);
   if (modelFilter) {
     bundles = bundles.filter(
@@ -130,9 +147,9 @@ async function main(): Promise<void> {
     }
   }
 
-  const jwks = (await loadJson(jwksSource)) as JwksDocument;
+  const jwks = (await loadJson(jwksSource, { allowInsecureHttp })) as JwksDocument;
   const opening = openingPath
-    ? ((await loadJson(openingPath)) as SnapshotCommitmentOpening)
+    ? ((await loadJson(openingPath, { allowInsecureHttp })) as SnapshotCommitmentOpening)
     : undefined;
   const sandboxTranscriptBody = transcriptPath ? readFileSync(transcriptPath, "utf8") : undefined;
 
@@ -203,31 +220,20 @@ async function main(): Promise<void> {
   }
 
   if (openEvidencePath) {
-    const sealedVault = (await loadJson(openEvidencePath)) as SealedEvidenceVaultEnvelope;
+    const sealedVault = (await loadJson(openEvidencePath, { allowInsecureHttp })) as SealedEvidenceVaultEnvelope;
     const expectedBundleSha256 = bundles[0]?.payload?.evidenceVault?.bundleSha256;
     const opened = openEvidenceVault(sealedVault, {
       secretKeyB64url: resolveSecretKeyInput(evidenceKeyArg),
       passphrase: evidencePassphrase,
       expectedBundleSha256,
+      allowUnencrypted,
     });
     if (!opened.valid) {
       allValid = false;
     }
     const writtenFiles: string[] = [];
     if (outDir && opened.valid) {
-      mkdirSync(outDir, { recursive: true });
-      writeFileSync(
-        join(outDir, "evidence-manifest.json"),
-        `${JSON.stringify(opened.payload.manifest, null, 2)}\n`,
-        "utf8",
-      );
-      writtenFiles.push(join(outDir, "evidence-manifest.json"));
-      for (const file of opened.payload.files) {
-        const dest = join(outDir, file.path);
-        mkdirSync(dirname(dest), { recursive: true });
-        writeFileSync(dest, Buffer.from(file.contentBase64, "base64"));
-        writtenFiles.push(dest);
-      }
+      writtenFiles.push(...extractEvidenceVaultToDirectory(outDir, opened.payload));
     }
     evidenceAudit = {
       valid: opened.valid,

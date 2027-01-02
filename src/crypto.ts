@@ -124,7 +124,7 @@ export interface SignedAttestationBundle {
     };
     evidenceVault?: {
       bundleSha256: string;
-      encryptionAlg: "ML-KEM-768-AES-256-GCM" | "AES-256-GCM-PBKDF2" | "NONE";
+      encryptionAlg: "ML-KEM-768-AES-256-GCM" | "AES-256-GCM-SCRYPT" | "AES-256-GCM-PBKDF2" | "NONE";
       controlsEvaluated: number;
       controlsPassed: number;
       controlsFailed: number;

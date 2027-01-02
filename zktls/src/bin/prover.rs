@@ -26,7 +26,14 @@ use tlsn::{
     webpki::{CertificateDer, RootCertStore},
 };
 use tokio::io::AsyncReadExt as _;
-use tokio_tungstenite::{connect_async, tungstenite::Message as ClientWsMessage};
+use tokio_tungstenite::{
+    connect_async,
+    tungstenite::{
+        Message as ClientWsMessage,
+        client::IntoClientRequest as _,
+        http::{HeaderValue, header::AUTHORIZATION},
+    },
+};
 use tokio_util::compat::{FuturesAsyncReadCompatExt, TokioAsyncReadCompatExt};
 use url::Url;
 
@@ -62,12 +69,18 @@ fn parse_pem_certs(pem_str: &str) -> Result<Vec<CertificateDer>> {
 }
 
 pub async fn run_prover(input: ProverInput) -> Result<ProverOutputJson> {
-    let mut ws_url = Url::parse(&input.verifier_ws_url).context("Invalid verifier_ws_url")?;
-    ws_url
-        .query_pairs_mut()
-        .append_pair("ticket", &input.session_ticket);
+    let ws_url = Url::parse(&input.verifier_ws_url).context("Invalid verifier_ws_url")?;
+    let mut ws_req = ws_url
+        .as_str()
+        .into_client_request()
+        .context("Failed to construct WebSocket upgrade request")?;
+    ws_req.headers_mut().insert(
+        AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {}", input.session_ticket))
+            .context("Invalid characters in zkTLS session ticket")?,
+    );
 
-    let (ws_stream, _resp) = connect_async(ws_url.as_str())
+    let (ws_stream, _resp) = connect_async(ws_req)
         .await
         .with_context(|| format!("Failed to connect WebSocket to zkTLS verifier at {}", input.verifier_ws_url))?;
 
@@ -174,7 +187,7 @@ pub async fn run_prover(input: ProverInput) -> Result<ProverOutputJson> {
         bail!(
             "Provider '{}' returned HTTP {http_status} during zkTLS session: {}",
             input.provider,
-            &response_body[..response_body.len().min(300)]
+            response_body.chars().take(300).collect::<String>()
         );
     }
 
