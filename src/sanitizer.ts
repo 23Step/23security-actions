@@ -55,6 +55,7 @@ export const RepoRunnerConfigSchema = z
     evidence: z
       .object({
         enabled: z.boolean().optional(),
+        sealAuditArtifacts: z.boolean().optional(),
         sinks: z.array(z.enum(["artifact", "git", "s3", "r2", "gcs"])).max(5).optional(),
         gitBranch: z.string().min(1).max(100).optional(),
         gitRemote: z.string().min(1).max(240).optional(),

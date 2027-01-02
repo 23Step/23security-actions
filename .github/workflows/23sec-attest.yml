@@ -47,6 +47,11 @@ on:
         required: false
         default: false
         type: boolean
+      seal_audit_artifacts:
+        description: "Seal private compliance-report.md, 23sec-findings.sarif, zkTLS openings & sandbox transcripts inside the ML-KEM-768 .23sec-vault.enc archive for long-term Git/S3/R2/GCS retention"
+        required: false
+        default: false
+        type: boolean
       evidence_sinks:
         description: "Comma-separated storage sinks for encrypted .23sec-vault.enc: artifact, git, s3, r2, gcs (default: artifact)"
         required: false
@@ -98,7 +103,10 @@ on:
         description: "Customer BYOK Astra API key (stays exclusively inside this runner; redacted from zkTLS)"
         required: false
       SEC23_EVIDENCE_PUBLIC_KEY:
-        description: "Optional ML-KEM-768 public key (base64url) for sealing SOC 2/ISO evidence vaults"
+        description: "Optional ML-KEM-768 public key (base64url) for sealing SOC 2/ISO evidence & private audit vaults"
+        required: false
+      SEC23_EVIDENCE_GIT_TOKEN:
+        description: "Optional Git push token (fine-grained PAT or deploy token with contents:write) for pushing encrypted .23sec-vault.enc to an orphan branch or dedicated compliance repo"
         required: false
       SEC23_EVIDENCE_ACCESS_KEY_ID:
         description: "Optional AWS S3 / Cloudflare R2 / GCS HMAC access key ID for bucket evidence sink"
@@ -153,6 +161,7 @@ jobs:
           INPUT_SANDBOX: ${{ inputs.sandbox }}
           INPUT_REPO_TEST_COMMAND: ${{ inputs.repo_test_command }}
           INPUT_CAPTURE_EVIDENCE: ${{ inputs.capture_evidence }}
+          INPUT_SEAL_AUDIT_ARTIFACTS: ${{ inputs.seal_audit_artifacts }}
           INPUT_EVIDENCE_SINKS: ${{ inputs.evidence_sinks }}
           INPUT_EVIDENCE_GIT_BRANCH: ${{ inputs.evidence_git_branch }}
           INPUT_EVIDENCE_GIT_REMOTE: ${{ inputs.evidence_git_remote }}
@@ -164,6 +173,7 @@ jobs:
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
           ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
           SEC23_EVIDENCE_PUBLIC_KEY: ${{ secrets.SEC23_EVIDENCE_PUBLIC_KEY }}
+          SEC23_EVIDENCE_GIT_TOKEN: ${{ secrets.SEC23_EVIDENCE_GIT_TOKEN }}
           SEC23_EVIDENCE_ACCESS_KEY_ID: ${{ secrets.SEC23_EVIDENCE_ACCESS_KEY_ID }}
           SEC23_EVIDENCE_SECRET_ACCESS_KEY: ${{ secrets.SEC23_EVIDENCE_SECRET_ACCESS_KEY }}
           SEC23_EVIDENCE_GCS_TOKEN: ${{ secrets.SEC23_EVIDENCE_GCS_TOKEN }}
