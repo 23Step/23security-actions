@@ -171,10 +171,11 @@ jobs:
         run: 23sec-runner attest
 
       - name: Upload Private Compliance Report & Snapshot Openings (Stays Strictly in Customer Repo)
-        if: always() && hashFiles('.23security-artifacts/*') != ''
+        if: always() && hashFiles('.23security-artifacts/**') != ''
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: 23security-private-report-${{ github.run_id }}
           path: .23security-artifacts/
+          include-hidden-files: true
           retention-days: ${{ inputs.artifact_retention_days }}
           if-no-files-found: ignore
