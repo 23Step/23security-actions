@@ -31,11 +31,19 @@ import {
   resolveZkTlsProverBinary,
 } from "../zktls.js";
 import {
+  SanitizedEvidenceVaultMetadataPayload,
   SanitizedModelAttestation,
   SanitizedRunPayload,
+  SanitizedSandboxMetadataPayload,
   validateSanitizedRunPayload,
 } from "../sanitizer.js";
-import { SeverityCountsSchema, compute23SecScore } from "../scoring.js";
+import {
+  type ConsistencyValidationOptions,
+  SeverityCountsSchema,
+  compute23SecScore,
+  validateCrossModelGlobalConsistency,
+  validateModelEvaluationConsistency,
+} from "../scoring.js";
 
 export const PrivateFindingSchema = z.object({
   id: z.string(),
@@ -74,6 +82,7 @@ export interface ModelEvaluator {
     apiKey: string;
     sessionTicket?: string;
     verifierWsUrl?: string;
+    sandboxTranscriptBody?: string;
   }): Promise<ModelEvaluationResult>;
 }
 
@@ -285,8 +294,9 @@ export class ZkTlsProverEvaluator implements ModelEvaluator {
     apiKey: string;
     sessionTicket?: string;
     verifierWsUrl?: string;
+    sandboxTranscriptBody?: string;
   }): Promise<ModelEvaluationResult> {
-    const { model, profiles, snapshot, apiKey, sessionTicket, verifierWsUrl } = params;
+    const { model, profiles, snapshot, apiKey, sessionTicket, verifierWsUrl, sandboxTranscriptBody } = params;
     const trimmedApiKey = apiKey?.trim() ?? "";
     if (!trimmedApiKey) {
       throw new Error(`Missing BYOK API key environment variable "${model.apiKeyEnvVar}" for "${model.modelId}".`);
@@ -303,7 +313,11 @@ export class ZkTlsProverEvaluator implements ModelEvaluator {
     }
 
     const systemPrompt = buildSystemPrompt(profiles);
-    const assessmentPrompt = buildGitLockedAssessmentPrompt({ profiles, snapshot });
+    const assessmentPrompt = buildGitLockedAssessmentPrompt({
+      profiles,
+      snapshot,
+      sandboxTranscriptBody,
+    });
     const { bodyJson, extraHeaders } = buildProviderRequestPayload({
       model,
       systemPrompt,
@@ -728,6 +742,15 @@ export interface RunAttestationOptions {
   verifierWsUrl?: string;
   sessionTickets?: Readonly<Record<string, string>>;
   allowLocalDryRun?: boolean;
+  /** Optional credit reservation ID returned by /preflight so /submit captures or releases it cleanly. */
+  reservationId?: string;
+  /** Optional sanitized offline sandbox metadata + redacted transcript body for LLM tool context. */
+  sandboxMetadata?: SanitizedSandboxMetadataPayload;
+  sandboxTranscriptBody?: string;
+  /** Optional sanitized crypto-sealed evidence vault summary bound into the run payload. */
+  evidenceVaultMetadata?: SanitizedEvidenceVaultMetadataPayload;
+  /** Consistency & early fail-out thresholds (defaults enforced for non-dry-run runs). */
+  consistencyOptions?: ConsistencyValidationOptions;
   /**
    * Pipeline verification dry-run mode: skips all BYOK LLM calls and zkTLS sessions,
    * requires no API keys, emits deterministic 0-token stub results, and marks the run
@@ -789,6 +812,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const sarifRuns: Array<Record<string, unknown>> = [];
 
   // Execute each approved model strictly independently (or no-op deterministically in dry_run mode)
+  // Fail out early after ANY single model fails global score consistency checks before spending tokens on subsequent models.
   for (const spec of modelSpecs) {
     const apiKey = isDryRun
       ? ""
@@ -800,7 +824,22 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
       apiKey,
       sessionTicket: isDryRun ? undefined : options.sessionTickets?.[spec.modelId],
       verifierWsUrl: isDryRun ? undefined : options.verifierWsUrl,
+      sandboxTranscriptBody: isDryRun ? undefined : options.sandboxTranscriptBody,
     });
+
+    if (!isDryRun) {
+      validateModelEvaluationConsistency({
+        modelId: spec.modelId,
+        severityCounts: rawEval.severityCounts,
+        domainCoverageScore: rawEval.domainCoverageScore,
+        tokenUsage: rawEval.tokenUsage,
+        privateFindings: rawEval.privateFindings,
+        filesAnalyzed: options.snapshot.filesAnalyzed,
+        receiptCounts: rawEval.zktlsReceipt?.payload.severityCounts,
+        receiptDomainCoverageScore: rawEval.zktlsReceipt?.payload.domainCoverageScore,
+        options: options.consistencyOptions,
+      });
+    }
 
     if (!isDryRun && rawEval.zktlsReceipt) {
       zktlsReceipts.push(rawEval.zktlsReceipt);
@@ -850,6 +889,14 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     sarifRuns.push(buildSarifRunForModel(spec, rawEval, isDryRun));
   }
 
+  if (!isDryRun) {
+    validateCrossModelGlobalConsistency({
+      expectedModelCount: modelSpecs.length,
+      results: sanitizedResults,
+      options: options.consistencyOptions,
+    });
+  }
+
   const resolvedTreeSha =
     options.treeSha ?? ("treeSha" in options.snapshot ? options.snapshot.treeSha : undefined);
   const firstReceipt = zktlsReceipts[0];
@@ -864,6 +911,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
       : isZkTls
         ? { attestationMode: "zktls_git_lock" as const }
         : {}),
+    ...(options.reservationId ? { reservationId: options.reservationId } : {}),
     ...(options.scmProvider ? { scmProvider: options.scmProvider } : {}),
     ...(options.repository ? { repository: options.repository } : {}),
     companySlug: options.companySlug,
@@ -881,6 +929,10 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
           },
         }
       : {}),
+    ...(options.sandboxMetadata && options.sandboxMetadata.toolsExecuted.length > 0
+      ? { sandbox: options.sandboxMetadata }
+      : {}),
+    ...(options.evidenceVaultMetadata ? { evidenceVault: options.evidenceVaultMetadata } : {}),
     actionVersion: ACTION_VERSION,
     profiles: profileRefs,
     scopeStats: {
@@ -1074,6 +1126,8 @@ export interface PreflightCheckResult {
   ready: boolean;
   dryRun?: boolean;
   entitlementSource?: string;
+  reservationId?: string;
+  reservationExpiresAt?: string;
   githubRepository?: string;
   repository?: string;
   scmProvider?: ScmProvider;
@@ -1159,6 +1213,8 @@ export async function runPlatformPreflightCheck(options: {
       ready: body.ready !== false,
       dryRun: typeof body.dryRun === "boolean" ? body.dryRun : Boolean(options.dryRun),
       entitlementSource: typeof body.entitlementSource === "string" ? body.entitlementSource : undefined,
+      reservationId: typeof body.reservationId === "string" ? body.reservationId : undefined,
+      reservationExpiresAt: typeof body.reservationExpiresAt === "string" ? body.reservationExpiresAt : undefined,
       githubRepository: typeof body.githubRepository === "string" ? body.githubRepository : undefined,
       repository:
         typeof body.repository === "string"
@@ -1208,6 +1264,56 @@ export async function runPlatformPreflightCheck(options: {
       ? body.error
       : `23Security pre-flight check rejected (HTTP ${res.status}).`;
   throw new Error(`23Security pre-flight rejected (HTTP ${res.status}): ${errMsg}`);
+}
+
+export interface CreditReleaseResult {
+  released: boolean;
+  remainingCredits?: number;
+  status: number;
+  error?: string;
+}
+
+/**
+ * Releases a credit reservation created during `/preflight` whenever a run fails out
+ * early (inconsistent scores, sandbox failure, LLM outage, or submission rejection),
+ * immediately returning the reserved credit to the company's pool.
+ */
+export async function releasePlatformCreditReservation(options: {
+  platformApiOrigin: string;
+  oidcToken: string;
+  companySlug: string;
+  reservationId: string;
+  reason: string;
+  fetchImpl?: typeof fetch;
+}): Promise<CreditReleaseResult> {
+  const fetchFn = options.fetchImpl ?? fetch;
+  try {
+    const res = await fetchFn(`${options.platformApiOrigin}/api/v1/attestations/preflight/release`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${options.oidcToken}`,
+      },
+      body: JSON.stringify({
+        companySlug: options.companySlug,
+        reservationId: options.reservationId,
+        reason: options.reason.slice(0, 300),
+      }),
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    return {
+      released: res.ok && body.released !== false,
+      remainingCredits: typeof body.remainingCredits === "number" ? body.remainingCredits : undefined,
+      status: res.status,
+      ...(typeof body.error === "string" ? { error: body.error } : {}),
+    };
+  } catch (err) {
+    return {
+      released: false,
+      status: 0,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }
 
 export { APPROVED_MODELS };

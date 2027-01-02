@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "Hong Kong financial sector intelligence-led cyber attack simulation.",
   "rigorWeight": 1.15,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "HKMA Cyber Resilience Threat Scenarios",
     "High-Value Transaction Authorization & Anti-Replay",

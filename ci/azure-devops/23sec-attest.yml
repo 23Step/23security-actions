@@ -31,6 +31,9 @@ steps:
       SEC23_PROFILES: crest,soc2-type2,owasp-asvs
       SEC23_MODELS: "gemini,opus,astra"
       SEC23_DRY_RUN: "false"
+      SEC23_SANDBOX: "true"
+      SEC23_CAPTURE_EVIDENCE: "false"
+      SEC23_EVIDENCE_SINKS: "artifact"
       SEC23_RUN_TOKEN: $(SEC23_RUN_TOKEN)
       GEMINI_API_KEY: $(GEMINI_API_KEY)
       OPUS_API_KEY: $(OPUS_API_KEY)

@@ -4,6 +4,11 @@
   "category": "Application & AI-Specific",
   "focusArea": "Deep application security verification (L1/L2/L3) across auth, session, and input validation.",
   "rigorWeight": 1.1,
+  "runnerCapabilities": [
+    "scan",
+    "poc",
+    "repo-tests"
+  ],
   "controlDomains": [
     "V2/V3 — Authentication & Session Management",
     "V4 — Access Control (BOLA/BFLA/CORS/CSRF)",

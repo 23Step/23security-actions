@@ -4,6 +4,11 @@
   "category": "Accreditation & Baseline",
   "focusArea": "General technical security assurance, OWASP/PTES-aligned web, API, and auth testing.",
   "rigorWeight": 1,
+  "runnerCapabilities": [
+    "scan",
+    "poc",
+    "repo-tests"
+  ],
   "controlDomains": [
     "Authentication & Session Integrity",
     "Access Control & Authorization Boundaries",

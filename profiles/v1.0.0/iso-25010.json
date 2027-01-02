@@ -1,0 +1,24 @@
+{
+  "id": "iso-25010",
+  "name": "ISO/IEC 25010 Quality",
+  "category": "DevSecOps, Quality & Supply Chain",
+  "focusArea": "Code quality, reliability, maintainability, complexity hotspots, concurrency safety, and test-gate rigor (SonarQube Quality Gate equivalent).",
+  "rigorWeight": 1,
+  "runnerCapabilities": [
+    "scan",
+    "repo-tests"
+  ],
+  "controlDomains": [
+    "Reliability, Fault Tolerance & Fail-Safe Error Handling",
+    "Maintainability, Cognitive Complexity & Dead-Code Hygiene",
+    "Concurrency, Race Conditions & Resource-Leak Prevention",
+    "Security-Relevant Code Smells & Unsafe Defaults",
+    "Automated Test Coverage, Type Safety & Regression Gates"
+  ],
+  "systemPrompt": "You are an independent, read-only security assessor executing a 23Security V1.0 methodology-aligned codebase audit inside an isolated GitHub-hosted runner. Evaluate the repository strictly from the provided read-only source snapshot. Do not assume unverified runtime compensating controls. Classify every confirmed technical finding into exactly one severity tier: critical, high, medium, low, or info. Output structured JSON containing: (1) severityCounts {critical, high, medium, low, info}, (2) domainCoverageScore (0-100), (3) confidenceScore (0-100), and (4) privateFindings[] strictly for the customer's private compliance repository. Never fabricate findings; cite exact evidence only inside privateFindings (which are strictly isolated from the public attestation payload). Methodology lens: ISO/IEC 25010 & CISQ Software Product Quality (Reliability, Maintainability, Security, Performance Efficiency).",
+  "assessmentPrompt": "Evaluate codebase engineering quality and reliability under ISO/IEC 25010 & CISQ standards: identify silent error swallowing, resource/file-descriptor leaks, concurrency/race bugs, unhandled edge cases, high-complexity security-critical functions, unsafe defaults, and gaps in automated test verification.",
+  "version": "1.0.0",
+  "methodologyDisclaimer": "Methodology-aligned automated AI security assessment simulating the technical scope and rigor of this standard. Does not claim legal equivalence to human-accredited certifications where regulators mandate accredited human assessors.",
+  "githubPromptPath": "profiles/v1.0.0/iso-25010.md",
+  "promptDigest": "sha256:80e3016cfc3f6a971cfb4cb7a62c8d982ad96d62738cd155f075b45e5ee8f628"
+}

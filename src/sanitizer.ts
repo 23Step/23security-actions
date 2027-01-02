@@ -41,13 +41,50 @@ export const CompanyBrandingProfileSchema = z
 
 export type CompanyBrandingProfile = z.infer<typeof CompanyBrandingProfileSchema>;
 
+export const RepoRunnerConfigSchema = z
+  .object({
+    sandbox: z
+      .object({
+        enabled: z.boolean().optional(),
+        testCommand: z.string().min(2).max(300).optional(),
+        pocCommands: z.array(z.string().min(2).max(300)).max(10).optional(),
+        vulnDbDir: z.string().min(1).max(200).optional(),
+      })
+      .strict()
+      .optional(),
+    evidence: z
+      .object({
+        enabled: z.boolean().optional(),
+        sinks: z.array(z.enum(["artifact", "git", "s3", "r2", "gcs"])).max(5).optional(),
+        gitBranch: z.string().min(1).max(100).optional(),
+        gitRemote: z.string().min(1).max(240).optional(),
+        bucketUrl: z.string().min(4).max(300).optional(),
+        s3Endpoint: SafeHttpsUrl.optional(),
+        s3Region: z.string().min(1).max(60).optional(),
+        bucketPrefix: z.string().min(1).max(120).optional(),
+        objectLockMode: z.enum(["GOVERNANCE", "COMPLIANCE"]).optional(),
+        objectLockDays: z.number().int().min(1).max(3650).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export type RepoRunnerConfig = z.infer<typeof RepoRunnerConfigSchema>;
+
 export function readOptionalCompanyProfile(rootDir: string): CompanyBrandingProfile | undefined {
   const profilePath = join(rootDir, ".23security.json");
   if (!existsSync(profilePath)) {
     return undefined;
   }
-  const raw = JSON.parse(readFileSync(profilePath, "utf8")) as unknown;
-  const parsed = CompanyBrandingProfileSchema.parse(raw);
+  const raw = JSON.parse(readFileSync(profilePath, "utf8")) as Record<string, unknown>;
+  const brandingOnly: Record<string, unknown> = { ...raw };
+  delete brandingOnly.sandbox;
+  delete brandingOnly.evidence;
+  if (Object.keys(brandingOnly).length === 0) {
+    return undefined;
+  }
+  const parsed = CompanyBrandingProfileSchema.parse(brandingOnly);
   const serialized = JSON.stringify(parsed);
   for (const pattern of FORBIDDEN_PATTERNS) {
     if (pattern.regex.test(serialized)) {
@@ -55,6 +92,21 @@ export function readOptionalCompanyProfile(rootDir: string): CompanyBrandingProf
     }
   }
   return parsed;
+}
+
+export function readOptionalRepoRunnerConfig(rootDir: string): RepoRunnerConfig | undefined {
+  const profilePath = join(rootDir, ".23security.json");
+  if (!existsSync(profilePath)) {
+    return undefined;
+  }
+  const raw = JSON.parse(readFileSync(profilePath, "utf8")) as Record<string, unknown>;
+  const runnerOnly: Record<string, unknown> = {};
+  if (raw.sandbox !== undefined) runnerOnly.sandbox = raw.sandbox;
+  if (raw.evidence !== undefined) runnerOnly.evidence = raw.evidence;
+  if (Object.keys(runnerOnly).length === 0) {
+    return undefined;
+  }
+  return RepoRunnerConfigSchema.parse(runnerOnly);
 }
 
 export const ProfileRunRefSchema = z.object({
@@ -94,11 +146,36 @@ export const GitLockMetadataSchema = z
   })
   .strict();
 
+export const SanitizedSandboxMetadataSchema = z
+  .object({
+    capabilitiesExecuted: z.array(z.enum(["scan", "poc", "repo-tests"])).max(3),
+    toolsExecuted: z.array(z.string().regex(/^[a-z0-9:_-]{1,40}$/)).max(20),
+    vulnDbDigest: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+    toolTranscriptCommitment: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+    testsPassed: z.number().int().min(0).max(100000).default(0),
+    testsFailed: z.number().int().min(0).max(100000).default(0),
+  })
+  .strict();
+
+export const SanitizedEvidenceVaultMetadataSchema = z
+  .object({
+    bundleSha256: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    encryptionAlg: z.enum(["ML-KEM-768-AES-256-GCM", "AES-256-GCM-PBKDF2", "NONE"]),
+    controlsEvaluated: z.number().int().min(0).max(10000),
+    controlsPassed: z.number().int().min(0).max(10000),
+    controlsFailed: z.number().int().min(0).max(10000),
+    frameworks: z.array(z.string().regex(/^[a-z0-9-]{2,40}$/)).max(20),
+    sinks: z.array(z.enum(["artifact", "git", "s3", "r2", "gcs"])).max(5),
+    capturedAt: z.string().datetime(),
+  })
+  .strict();
+
 export const SanitizedRunPayloadSchema = z
   .object({
     schemaVersion: z.enum(["23sec.run.v1", "23sec.run.v2"]),
     attestationMode: z.enum(["zktls_git_lock", "github_oidc_v1", "dry_run"]).optional(),
     dryRun: z.boolean().optional(),
+    reservationId: z.string().regex(/^[a-zA-Z0-9_-]{8,80}$/).optional(),
     scmProvider: z.enum(["github", "gitlab", "bitbucket", "azure_devops", "git"]).optional(),
     repository: z.string().min(1).max(240).optional(),
     companySlug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
@@ -106,8 +183,10 @@ export const SanitizedRunPayloadSchema = z
     commitSha: z.string().regex(/^[a-f0-9]{40}$/),
     treeSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
     git: GitLockMetadataSchema.optional(),
+    sandbox: SanitizedSandboxMetadataSchema.optional(),
+    evidenceVault: SanitizedEvidenceVaultMetadataSchema.optional(),
     actionVersion: z.string().regex(/^v\d+\.\d+\.\d+$/),
-    profiles: z.array(ProfileRunRefSchema).min(1).max(16),
+    profiles: z.array(ProfileRunRefSchema).min(1).max(20),
     scopeStats: z
       .object({
         filesAnalyzed: z.number().int().min(0).max(500000),
@@ -117,6 +196,9 @@ export const SanitizedRunPayloadSchema = z
     modelResults: z.array(SanitizedModelAttestationSchema).min(1).max(3),
   })
   .strict();
+
+export type SanitizedSandboxMetadataPayload = z.infer<typeof SanitizedSandboxMetadataSchema>;
+export type SanitizedEvidenceVaultMetadataPayload = z.infer<typeof SanitizedEvidenceVaultMetadataSchema>;
 
 export type GitLockMetadata = z.infer<typeof GitLockMetadataSchema>;
 export type SanitizedModelAttestation = z.infer<typeof SanitizedModelAttestationSchema>;

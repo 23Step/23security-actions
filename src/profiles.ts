@@ -5,7 +5,10 @@ export type ProfileCategory =
   | "Government & Public Sector"
   | "Financial & Threat-Led (TLPT)"
   | "Enterprise & Regulatory"
-  | "Application & AI-Specific";
+  | "Application & AI-Specific"
+  | "DevSecOps, Quality & Supply Chain";
+
+export type RunnerCapability = "scan" | "poc" | "repo-tests";
 
 export interface TestingProfile {
   readonly id: string;
@@ -15,6 +18,7 @@ export interface TestingProfile {
   readonly focusArea: string;
   readonly methodologyDisclaimer: string;
   readonly rigorWeight: number;
+  readonly runnerCapabilities: readonly RunnerCapability[];
   readonly controlDomains: readonly string[];
   readonly systemPrompt: string;
   readonly assessmentPrompt: string;
@@ -51,6 +55,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Accreditation & Baseline",
     focusArea: "General technical security assurance, OWASP/PTES-aligned web, API, and auth testing.",
     rigorWeight: 1.0,
+    runnerCapabilities: ["scan", "poc", "repo-tests"],
     controlDomains: [
       "Authentication & Session Integrity",
       "Access Control & Authorization Boundaries",
@@ -70,6 +75,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Government & Public Sector",
     focusArea: "US federal cloud controls, boundary isolation, FIPS/crypto hygiene, and access control rigor.",
     rigorWeight: 1.15,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "AC — Access Control & Least Privilege",
       "AU — Tamper-Evident Audit Logging",
@@ -87,6 +93,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Government & Public Sector",
     focusArea: "UK public-sector and government system security baselines.",
     rigorWeight: 1.1,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "UK Public Sector Auth & Protective Monitoring",
       "Lateral Movement & Privilege Escalation Paths",
@@ -104,6 +111,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Government & Public Sector",
     focusArea: "Technical security testing and assessment methodology.",
     rigorWeight: 1.05,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "Attack Surface Discovery & Exposure",
       "Target Vulnerability Verification",
@@ -123,6 +131,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "EU intelligence-led red teaming and critical-function attack paths.",
     rigorWeight: 1.2,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "Critical Function Chained Attack Paths",
       "Identity & Federation Compromise Scenarios",
@@ -140,6 +149,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "EU Digital Operational Resilience Act threat-led testing and ICT resilience.",
     rigorWeight: 1.2,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "ICT Critical Function Continuity & Fail-Closed Design",
       "Third-Party / Supply-Chain Dependency Risk",
@@ -157,6 +167,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "UK financial sector threat-led adversarial simulation.",
     rigorWeight: 1.2,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "Adversarial Chokepoints & Crown-Jewel Protection",
       "Privileged Access & Dual-Control Enforcement",
@@ -174,6 +185,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "Cardholder data environment (CDE) segmentation, payment flows, and Req 11.4 coverage.",
     rigorWeight: 1.15,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "CDE Segmentation & PAN/SAD Zero-Leakage",
       "Payment Flow Integrity & Webhook Verification",
@@ -191,6 +203,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "Hong Kong financial sector intelligence-led cyber attack simulation.",
     rigorWeight: 1.15,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "HKMA Cyber Resilience Threat Scenarios",
       "High-Value Transaction Authorization & Anti-Replay",
@@ -208,6 +221,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Financial & Threat-Led (TLPT)",
     focusArea: "CREST financial services threat-led assessment methodology.",
     rigorWeight: 1.15,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "Financial Business Logic & Race Condition Flaws",
       "Multi-Stage Exploitation Chaining",
@@ -227,6 +241,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Enterprise & Regulatory",
     focusArea: "Trust Services Criteria (Security, Availability, Confidentiality) logic and access checks.",
     rigorWeight: 1.0,
+    runnerCapabilities: ["scan", "repo-tests"],
     controlDomains: [
       "CC6 — Logical Access & Tenant Isolation",
       "CC7 — System Operations & Security Monitoring",
@@ -244,6 +259,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Enterprise & Regulatory",
     focusArea: "Annex A technical controls, secure development, and cryptography checks.",
     rigorWeight: 1.0,
+    runnerCapabilities: ["scan", "repo-tests"],
     controlDomains: [
       "A.8.2 / A.8.3 — Privileged Access & Information Restriction",
       "A.8.24 — Cryptographic Controls & Key Lifecycle",
@@ -261,6 +277,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Enterprise & Regulatory",
     focusArea: "ePHI data handling, authorization boundaries, and audit-logging checks.",
     rigorWeight: 1.1,
+    runnerCapabilities: ["scan", "poc"],
     controlDomains: [
       "ePHI Minimum-Necessary & Access Isolation",
       "ePHI Zero-Leakage in Logs, Errors & Caches",
@@ -278,6 +295,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Enterprise & Regulatory",
     focusArea: "EU essential/important entity vulnerability handling and supply-chain security.",
     rigorWeight: 1.05,
+    runnerCapabilities: ["scan", "repo-tests"],
     controlDomains: [
       "Supply-Chain & Dependency Pinning Integrity",
       "Vulnerability Handling & Fail-Safe Architecture",
@@ -297,6 +315,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Application & AI-Specific",
     focusArea: "Deep application security verification (L1/L2/L3) across auth, session, and input validation.",
     rigorWeight: 1.1,
+    runnerCapabilities: ["scan", "poc", "repo-tests"],
     controlDomains: [
       "V2/V3 — Authentication & Session Management",
       "V4 — Access Control (BOLA/BFLA/CORS/CSRF)",
@@ -314,6 +333,7 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     category: "Application & AI-Specific",
     focusArea: "Prompt injection, tool-use abuse, data exfiltration, and insecure plugin/MCP boundaries.",
     rigorWeight: 1.15,
+    runnerCapabilities: ["scan", "poc", "repo-tests"],
     controlDomains: [
       "LLM01 — Direct & Indirect Prompt Injection Defenses",
       "LLM02/06 — Sensitive Information Disclosure & Output Sanitization",
@@ -324,6 +344,80 @@ export const TESTING_PROFILES: readonly TestingProfile[] = Object.freeze([
     systemPrompt: `${BASE_SYSTEM_DIRECTIVE} Methodology lens: OWASP Top 10 for LLM Applications & OWASP Agentic Security Initiative (ASI).`,
     assessmentPrompt:
       "Audit AI/LLM and agentic code paths for prompt injection sinks, untrusted data concatenated into system instructions, overly permissive tool/MCP invocations without human/policy approval, command/SQL execution from unvalidated LLM outputs, cross-tenant RAG leakage, and unbounded token/loop DoS vectors.",
+  }),
+
+  // 6. DevSecOps, Quality & Supply Chain (Open-standard SonarQube / Snyk / Semgrep / OpenSSF equivalents)
+  defineProfile({
+    id: "cwe-top-25",
+    name: "MITRE CWE Top 25",
+    category: "DevSecOps, Quality & Supply Chain",
+    focusArea: "Core SAST defect classes (injection, XSS, path traversal, auth bypass, deserialization, memory safety) with PoC verification.",
+    rigorWeight: 1.1,
+    runnerCapabilities: ["scan", "poc"],
+    controlDomains: [
+      "Injection Sinks (SQL, OS Command, Code, Template, LDAP)",
+      "Cross-Site Scripting (XSS), CSRF & Missing Authorization",
+      "Path Traversal, Unrestricted Upload & Deserialization",
+      "Memory, Bounds, Null-Dereference & Integer Overflow Defects",
+      "Hardcoded Credentials, Weak Crypto & SSRF Verification",
+    ],
+    systemPrompt: `${BASE_SYSTEM_DIRECTIVE} Methodology lens: MITRE CWE Top 25 Most Dangerous Software Weaknesses (deep semantic SAST & PoC verification).`,
+    assessmentPrompt:
+      "Perform a deep semantic SAST audit aligned with MITRE CWE Top 25 covering SQL/OS/code injection, XSS/CSRF, broken authorization, path traversal, unsafe deserialization, SSRF, hardcoded credentials, and memory/bounds defects. Cross-check any bundled scanner findings to eliminate false positives and confirm real exploitability.",
+  }),
+  defineProfile({
+    id: "iso-25010",
+    name: "ISO/IEC 25010 Quality",
+    category: "DevSecOps, Quality & Supply Chain",
+    focusArea: "Code quality, reliability, maintainability, complexity hotspots, concurrency safety, and test-gate rigor (SonarQube Quality Gate equivalent).",
+    rigorWeight: 1.0,
+    runnerCapabilities: ["scan", "repo-tests"],
+    controlDomains: [
+      "Reliability, Fault Tolerance & Fail-Safe Error Handling",
+      "Maintainability, Cognitive Complexity & Dead-Code Hygiene",
+      "Concurrency, Race Conditions & Resource-Leak Prevention",
+      "Security-Relevant Code Smells & Unsafe Defaults",
+      "Automated Test Coverage, Type Safety & Regression Gates",
+    ],
+    systemPrompt: `${BASE_SYSTEM_DIRECTIVE} Methodology lens: ISO/IEC 25010 & CISQ Software Product Quality (Reliability, Maintainability, Security, Performance Efficiency).`,
+    assessmentPrompt:
+      "Evaluate codebase engineering quality and reliability under ISO/IEC 25010 & CISQ standards: identify silent error swallowing, resource/file-descriptor leaks, concurrency/race bugs, unhandled edge cases, high-complexity security-critical functions, unsafe defaults, and gaps in automated test verification.",
+  }),
+  defineProfile({
+    id: "cis-iac",
+    name: "CIS Benchmarks (IaC)",
+    category: "DevSecOps, Quality & Supply Chain",
+    focusArea: "Terraform, Kubernetes, Dockerfiles, cloud IAM policies, and CI/CD pipeline hardening (Snyk IaC / Checkov / Trivy equivalent).",
+    rigorWeight: 1.05,
+    runnerCapabilities: ["scan"],
+    controlDomains: [
+      "Container & Dockerfile Hardening (Non-Root, Minimal Base, Pinned Digests)",
+      "Kubernetes & Orchestrator Security Contexts & Network Policies",
+      "Terraform / Cloud IaC Least-Privilege IAM & Encryption Defaults",
+      "Public Exposure, Ingress/Egress & Storage Bucket Controls",
+      "CI/CD Workflow Permissions, Action Pinning & Script Injection Defenses",
+    ],
+    systemPrompt: `${BASE_SYSTEM_DIRECTIVE} Methodology lens: CIS Benchmarks for Cloud, Containers, Kubernetes, and Infrastructure-as-Code (IaC) hardening.`,
+    assessmentPrompt:
+      "Audit all Infrastructure-as-Code, container, and CI/CD definitions (Terraform, CloudFormation, Kubernetes YAML, Helm, Dockerfiles, GitHub Actions/GitLab CI): flag root containers, unpinned base images or actions, wildcard IAM permissions, public storage/network exposure, unencrypted volumes, and CI script-injection vectors.",
+  }),
+  defineProfile({
+    id: "nist-ssdf",
+    name: "NIST SSDF (SP 800-218)",
+    category: "DevSecOps, Quality & Supply Chain",
+    focusArea: "Secure SDLC, live dependency SCA & reachability, secret hygiene, lockfile/build integrity, and provenance (Snyk Open Source / OpenSSF equivalent).",
+    rigorWeight: 1.05,
+    runnerCapabilities: ["scan", "repo-tests"],
+    controlDomains: [
+      "PO/PS — Branch Protection, Code Review & Protected Build Pipelines",
+      "PW.4 — Third-Party Dependency SCA, Reachability & Lockfile Pinning",
+      "PW.6/PW.7 — Secret Hygiene, Pre-Merge Security Gates & Secure Builds",
+      "PW.8 — Automated Vulnerability & Regression Test Verification",
+      "RV — Vulnerability Disclosure, Triage & Supply-Chain Provenance (SLSA/SBOM)",
+    ],
+    systemPrompt: `${BASE_SYSTEM_DIRECTIVE} Methodology lens: NIST SP 800-218 Secure Software Development Framework (SSDF) & OpenSSF software supply-chain hygiene.`,
+    assessmentPrompt:
+      "Assess software supply-chain and SDLC security under NIST SP 800-218 (SSDF): inspect lockfile pinning, known vulnerable dependencies and actual code reachability, leaked secrets, build/CI integrity, signed releases/provenance controls, and automated security test coverage.",
   }),
 ]);
 
@@ -353,6 +447,17 @@ export function computePromptDigest(profile: TestingProfile): string {
   return `sha256:${createHash("sha256").update(canonical, "utf8").digest("hex")}`;
 }
 
+export function computeRunnerCapabilities(profiles: readonly TestingProfile[]): RunnerCapability[] {
+  const ordered: RunnerCapability[] = ["scan", "poc", "repo-tests"];
+  const active = new Set<RunnerCapability>();
+  for (const p of profiles) {
+    for (const cap of p.runnerCapabilities) {
+      active.add(cap);
+    }
+  }
+  return ordered.filter((c) => active.has(c));
+}
+
 export function renderProfileMarkdown(profile: TestingProfile): string {
   const digest = computePromptDigest(profile);
   return `# ${profile.name} (\`${profile.id}\`) — v${profile.version}
@@ -365,6 +470,7 @@ export function renderProfileMarkdown(profile: TestingProfile): string {
 | **Category** | ${profile.category} |
 | **Version** | \`v${profile.version}\` |
 | **Rigor Weight** | \`${profile.rigorWeight}\` |
+| **Runner Capabilities** | ${profile.runnerCapabilities.map((c) => `\`${c}\``).join(", ")} |
 | **Prompt SHA-256 Digest** | \`${digest}\` |
 
 ## Focus Area

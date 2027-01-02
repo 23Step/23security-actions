@@ -4,6 +4,10 @@
   "category": "Enterprise & Regulatory",
   "focusArea": "Annex A technical controls, secure development, and cryptography checks.",
   "rigorWeight": 1,
+  "runnerCapabilities": [
+    "scan",
+    "repo-tests"
+  ],
   "controlDomains": [
     "A.8.2 / A.8.3 — Privileged Access & Information Restriction",
     "A.8.24 — Cryptographic Controls & Key Lifecycle",

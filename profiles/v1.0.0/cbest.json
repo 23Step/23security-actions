@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "UK financial sector threat-led adversarial simulation.",
   "rigorWeight": 1.2,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "Adversarial Chokepoints & Crown-Jewel Protection",
     "Privileged Access & Dual-Control Enforcement",

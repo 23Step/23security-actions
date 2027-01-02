@@ -8,6 +8,7 @@
 | **Category** | Application & AI-Specific |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1.15` |
+| **Runner Capabilities** | `scan`, `poc`, `repo-tests` |
 | **Prompt SHA-256 Digest** | `sha256:47b38f4a50814276c5761f1f8635ec057ae8c1b3ed5893d48d2e869d4152835e` |
 
 ## Focus Area

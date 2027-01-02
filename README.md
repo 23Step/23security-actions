@@ -84,4 +84,17 @@ npx 23sec-verify ./attestation.json \
 ```
 
 ## Versioned Testing Profiles (`profiles/v1.0.0/`)
-All 16 methodology-aligned profiles (CREST, FedRAMP 3PAO, NCSC CHECK, NIST SP 800-115, TIBER-EU, DORA TLPT, CBEST, PCI DSS / QSA, iCAST, STAR-FS, SOC 2 Type II, ISO/IEC 27001, HIPAA, NIS2, OWASP ASVS, OWASP LLM & Agentic) are published with deterministic SHA-256 prompt digests in `profiles/v1.0.0/`.
+All 20 methodology-aligned profiles (CREST, FedRAMP 3PAO, NCSC CHECK, NIST SP 800-115, TIBER-EU, DORA TLPT, CBEST, PCI DSS / QSA, iCAST, STAR-FS, SOC 2 Type II, ISO/IEC 27001, HIPAA, NIS2, OWASP ASVS, OWASP LLM & Agentic, MITRE CWE Top 25, ISO/IEC 25010 Quality, CIS Benchmarks IaC, and NIST SSDF SP 800-218) are published with deterministic SHA-256 prompt digests and runner capability tiers (`scan`, `poc`, `repo-tests`) in `profiles/v1.0.0/`.
+
+## Offline Runner Sandbox, Early Fail-Out & Crypto-Sealed Auditor Evidence
+- **Profile-Scoped Offline Sandbox (`--sandbox` / `SEC23_SANDBOX=true`):** Executes bundled offline scanners (`scan`), targeted PoC checks (`poc`), and optional repo tests (`repo-tests`) against an immutable `treeSha` archive inside a secretless environment. The canonical execution transcript is committed via `toolTranscriptCommitment` and redacted inside the zkTLS snapshot block.
+- **Early Fail-Out + Automatic Credit Return:** Every model evaluation is checked immediately for score/findings parity, minimum coverage floor, and cross-model consistency before spending subsequent tokens or submitting. Any early abort automatically calls `/api/v1/attestations/preflight/release` to return reserved company credits.
+- **Crypto-Sealed SOC 2 / ISO 27001 Evidence Vaults (`--evidence` / `SEC23_CAPTURE_EVIDENCE=true`):** Captures SDLC (branch protection, PR approvals, commit provenance) and Access & Identity controls (GitHub/GitLab/Bitbucket/Azure DevOps + optional Okta, Entra ID, Cloudflare), renders auditor-ready SVG screenshots + HTML packet locally, encrypts with **NIST FIPS 203 ML-KEM-768 + AES-256-GCM**, seals `evidenceBundleSha256` into the ML-DSA-87 attestation, and delivers to configurable sinks:
+  - Private CI artifacts (default)
+  - Orphan Git branch (`23sec-evidence`) or dedicated compliance repo across GitHub, GitLab, Bitbucket, Azure DevOps, Jenkins & bare Git
+  - Cloud object storage buckets: **AWS S3** (`s3://`, with optional WORM Object Lock), **Cloudflare R2** (`r2://`), and **Google Cloud Storage** (`gs://`, OAuth2 Bearer or HMAC)
+- **Offline Auditor Unlock:**
+  ```bash
+  npx 23sec-verify keygen-evidence --out ./evidence-key.jwk
+  npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json --open-evidence ./evidence-vault.23sec-vault.enc --evidence-key ./evidence-key.jwk --out-dir ./auditor-evidence
+  ```

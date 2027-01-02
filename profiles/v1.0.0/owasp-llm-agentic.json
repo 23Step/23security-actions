@@ -4,6 +4,11 @@
   "category": "Application & AI-Specific",
   "focusArea": "Prompt injection, tool-use abuse, data exfiltration, and insecure plugin/MCP boundaries.",
   "rigorWeight": 1.15,
+  "runnerCapabilities": [
+    "scan",
+    "poc",
+    "repo-tests"
+  ],
   "controlDomains": [
     "LLM01 — Direct & Indirect Prompt Injection Defenses",
     "LLM02/06 — Sensitive Information Disclosure & Output Sanitization",

@@ -4,6 +4,10 @@
   "category": "Government & Public Sector",
   "focusArea": "Technical security testing and assessment methodology.",
   "rigorWeight": 1.05,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "Attack Surface Discovery & Exposure",
     "Target Vulnerability Verification",

@@ -4,6 +4,10 @@
   "category": "Enterprise & Regulatory",
   "focusArea": "Trust Services Criteria (Security, Availability, Confidentiality) logic and access checks.",
   "rigorWeight": 1,
+  "runnerCapabilities": [
+    "scan",
+    "repo-tests"
+  ],
   "controlDomains": [
     "CC6 — Logical Access & Tenant Isolation",
     "CC7 — System Operations & Security Monitoring",

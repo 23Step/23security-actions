@@ -14,16 +14,37 @@ import {
   normalizeModelId,
   resolveModelInputs,
 } from "../src/models.js";
-import { TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
-import { compute23SecScore } from "../src/scoring.js";
-import { readOptionalCompanyProfile, validateSanitizedRunPayload } from "../src/sanitizer.js";
+import { TESTING_PROFILES, computePromptDigest, computeRunnerCapabilities, getTestingProfile } from "../src/profiles.js";
+import { GlobalScoreConsistencyError, compute23SecScore } from "../src/scoring.js";
+import { readOptionalCompanyProfile, readOptionalRepoRunnerConfig, validateSanitizedRunPayload } from "../src/sanitizer.js";
 import { readRepositoryReadOnly } from "../src/repo-reader.js";
 import {
+  composePromptSnapshotBody,
   computeBlindedBlake3Commitment,
+  encodeSnapshotForJsonPrompt,
   normalizeGitRepositoryUrl,
   readGitTreeReadOnly,
   verifyGitRepositoryAgainstOpening,
 } from "../src/git-snapshot.js";
+import {
+  buildSanitizedSandboxEnv,
+  parseSafeSandboxCommand,
+  runIsolatedSandboxChecks,
+  verifyToolTranscriptOpening,
+} from "../src/sandbox.js";
+import {
+  buildSanitizedEvidenceVaultMetadata,
+  collectComplianceEvidence,
+  generateEvidenceKeyPair,
+  openEvidenceVault,
+  sealEvidenceVault,
+} from "../src/evidence.js";
+import {
+  deliverEvidenceVaultToSinks,
+  parseEvidenceBucketTarget,
+  pushEvidenceVaultToBucket,
+  pushEvidenceVaultToGitBranch,
+} from "../src/evidence-sink.js";
 import {
   computeSystemPromptSha256,
   detectRunnerAuth,
@@ -34,6 +55,7 @@ import {
   executeAttestationRun,
   ModelEvaluator,
   OfficialProviderEvaluator,
+  releasePlatformCreditReservation,
   runPlatformPreflightCheck,
   ZkTlsProverEvaluator,
 } from "../src/runner/engine.js";
@@ -44,12 +66,20 @@ import {
 } from "../src/crypto.js";
 
 describe("23security-actions core security guarantees", () => {
-  it("publishes all 16 versioned methodology-aligned profiles with deterministic SHA-256 digests", () => {
-    expect(TESTING_PROFILES).toHaveLength(16);
+  it("publishes all 20 versioned methodology-aligned profiles (including DevSecOps/Quality standards) with deterministic SHA-256 digests and runner capabilities", () => {
+    expect(TESTING_PROFILES).toHaveLength(20);
     const ids = new Set(TESTING_PROFILES.map((p) => p.id));
-    expect(ids.size).toBe(16);
+    expect(ids.size).toBe(20);
+    for (const newId of ["cwe-top-25", "iso-25010", "cis-iac", "nist-ssdf"]) {
+      expect(ids.has(newId)).toBe(true);
+    }
+    expect(computeRunnerCapabilities([getTestingProfile("iso-25010")])).toEqual(["scan", "repo-tests"]);
+    expect(computeRunnerCapabilities([getTestingProfile("cwe-top-25")])).toEqual(["scan", "poc"]);
+    expect(computeRunnerCapabilities([getTestingProfile("cis-iac")])).toEqual(["scan"]);
+    expect(computeRunnerCapabilities([getTestingProfile("nist-ssdf")])).toEqual(["scan", "repo-tests"]);
     for (const profile of TESTING_PROFILES) {
       expect(profile.version).toBe("1.0.0");
+      expect(profile.runnerCapabilities.length).toBeGreaterThanOrEqual(1);
       expect(profile.methodologyDisclaimer).toContain("Methodology-aligned");
       expect(computePromptDigest(profile)).toMatch(/^sha256:[a-f0-9]{64}$/);
     }
@@ -249,13 +279,26 @@ describe("23security-actions core security guarantees", () => {
       async evaluate({ model }) {
         const highCount = model.provider === "google" ? 0 : model.provider === "anthropic" ? 1 : 0;
         return {
-          severityCounts: { critical: 0, high: highCount, medium: 1, low: 2, info: 3 },
+          severityCounts: { critical: 0, high: highCount, medium: 1, low: 0, info: 0 },
           domainCoverageScore: 95,
           tokenUsage: { inputTokens: 10000, outputTokens: 1500, totalTokens: 11500 },
           privateFindings: [
+            ...(highCount > 0
+              ? [
+                  {
+                    id: "F-000",
+                    severity: "high" as const,
+                    domain: "Authorization",
+                    title: "Missing tenant scope check on export route",
+                    location: "src/api/export.ts:19",
+                    description: "Export route reads orgId from query param without session binding.",
+                    remediation: "Bind orgId strictly to authenticated session claim.",
+                  },
+                ]
+              : []),
             {
               id: "F-001",
-              severity: highCount > 0 ? "high" : "medium",
+              severity: "medium",
               domain: "Authentication",
               title: "Session cookie missing SameSite=Strict",
               location: "src/auth/cookies.ts:44",
@@ -1192,6 +1235,422 @@ describe("23security-actions core security guarantees", () => {
       expect(sarif.runs[0]?.properties?.dryRun).toBe(true);
       expect(sarif.runs[0]?.properties?.aiEvaluationSkipped).toBe(true);
       expect(sarif.runs[0]?.results).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("executes secretless offline sandbox checks, verifies transcript commitment, and binds sandbox transcript into Git-locked zkTLS opening", () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-sandbox-test-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+      execFileSync("git", ["config", "user.email", "ci@acme.example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "CI Bot"], { cwd: dir });
+      mkdirSync(join(dir, "src"), { recursive: true });
+      writeFileSync(join(dir, "src", "app.ts"), "export const sum = (a: number, b: number) => a + b;\n");
+      writeFileSync(
+        join(dir, ".23security.json"),
+        JSON.stringify({
+          name: "Sandbox Corp",
+          sandbox: { enabled: true, testCommand: "npm test" },
+          evidence: { enabled: true, sinks: ["artifact", "s3"], bucketUrl: "s3://acme-soc2-vault/prod" },
+        }),
+      );
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+
+      // Branding parser strips runner config so platform .strict() branding schema never breaks
+      const branding = readOptionalCompanyProfile(dir);
+      expect(branding?.name).toBe("Sandbox Corp");
+      expect((branding as Record<string, unknown>)?.sandbox).toBeUndefined();
+      const runnerCfg = readOptionalRepoRunnerConfig(dir);
+      expect(runnerCfg?.sandbox?.testCommand).toBe("npm test");
+      expect(runnerCfg?.evidence?.sinks).toEqual(["artifact", "s3"]);
+
+      // Secretless environment strips all BYOK/OIDC/cloud credentials
+      const cleanEnv = buildSanitizedSandboxEnv(
+        {
+          PATH: "/usr/bin",
+          GEMINI_API_KEY: "secret-gem",
+          OPUS_API_KEY: "secret-opus",
+          AWS_SECRET_ACCESS_KEY: "secret-aws",
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: "secret-oidc",
+        },
+        "/tmp/sandbox-home",
+      );
+      expect(cleanEnv.GEMINI_API_KEY).toBeUndefined();
+      expect(cleanEnv.OPUS_API_KEY).toBeUndefined();
+      expect(cleanEnv.AWS_SECRET_ACCESS_KEY).toBeUndefined();
+      expect(cleanEnv.ACTIONS_ID_TOKEN_REQUEST_TOKEN).toBeUndefined();
+      expect(cleanEnv.TRIVY_OFFLINE_SCAN).toBe("true");
+
+      // Dangerous commands are hard-blocked
+      expect(() => parseSafeSandboxCommand("curl https://evil.com")).toThrow(/network exfiltration/i);
+      expect(() => parseSafeSandboxCommand("npm test && cat /proc/self/environ")).toThrow(/Sandbox security violation/i);
+      expect(parseSafeSandboxCommand("npm test")).toEqual({ bin: "npm", args: ["test"] });
+
+      const snap = readGitTreeReadOnly({ rootDir: dir });
+      const sandboxOut = runIsolatedSandboxChecks({
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        profiles: [getTestingProfile("iso-25010"), getTestingProfile("cwe-top-25")],
+        repoTestCommand: "npm test",
+        pocCommands: ["node scripts/poc.js"],
+        commandRunner: {
+          isToolAvailable: (bin) => ["trivy", "semgrep", "npm", "node"].includes(bin),
+          run: ({ bin }) => ({
+            exitCode: 0,
+            stdout: `ok:${bin}`,
+            stderr: "",
+            durationMs: 12,
+            truncated: false,
+          }),
+        },
+      });
+
+      expect(sandboxOut.metadata.capabilitiesExecuted).toEqual(["scan", "poc", "repo-tests"]);
+      expect(sandboxOut.metadata.toolsExecuted).toContain("trivy");
+      expect(sandboxOut.metadata.toolsExecuted).toContain("semgrep");
+      expect(sandboxOut.metadata.toolsExecuted).toContain("poc:node");
+      expect(sandboxOut.metadata.toolsExecuted).toContain("test:npm");
+      expect(sandboxOut.metadata.testsPassed).toBe(2);
+      expect(sandboxOut.opening).toBeDefined();
+      expect(
+        verifyToolTranscriptOpening({
+          transcriptBody: sandboxOut.transcriptBody,
+          opening: sandboxOut.opening!,
+        }),
+      ).toBe(true);
+
+      // Composed Git snapshot + sandbox transcript verifies deterministically against BLAKE3 commitment
+      const composed = composePromptSnapshotBody(snap.snapshotPromptBody, sandboxOut.transcriptBody);
+      const composedBytes = encodeSnapshotForJsonPrompt(composed);
+      const blinder = Buffer.from("00112233445566778899aabbccddeeff", "hex");
+      const commitment = computeBlindedBlake3Commitment(composedBytes, blinder);
+
+      const verified = verifyGitRepositoryAgainstOpening({
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        expectedSnapshotCommitment: commitment,
+        expectedSnapshotByteLength: composedBytes.byteLength,
+        opening: {
+          version: "23sec.snapshot-opening.v1",
+          alg: "blake3",
+          modelId: "opus-5.6-max",
+          scoreIdentifier: "23Sec-V1.0-Opus",
+          commitSha: snap.commitSha,
+          treeSha: snap.treeSha,
+          snapshotCommitment: commitment,
+          snapshotByteLength: composedBytes.byteLength,
+          transcriptRange: [100, 100 + composedBytes.byteLength],
+          blinderHex: blinder.toString("hex"),
+        },
+        branch: "main",
+        sandboxTranscriptBody: sandboxOut.transcriptBody,
+      });
+      expect(verified.valid).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails out early on inconsistent LLM scores (findings mismatch, low coverage, cross-model divergence) and releases reserved credits", async () => {
+    const fakeSnapshot = {
+      filesAnalyzed: 5,
+      totalBytesAnalyzed: 2500,
+      skippedSecretFiles: 0,
+      skippedBinaryOrLargeFiles: 0,
+      entries: [{ relativePath: "src/index.ts", bytes: 42, content: "export const ok = 1;\n" }],
+    };
+
+    // 1. Mismatched severityCounts vs privateFindings aborts immediately BEFORE calling second model
+    const calledModels: string[] = [];
+    const mismatchEvaluator: ModelEvaluator = {
+      async evaluate({ model }) {
+        calledModels.push(model.modelId);
+        return {
+          severityCounts: { critical: 2, high: 0, medium: 0, low: 0, info: 0 },
+          domainCoverageScore: 95,
+          tokenUsage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
+          privateFindings: [], // inconsistent!
+        };
+      },
+    };
+    await expect(
+      executeAttestationRun({
+        companySlug: "acme",
+        repositoryId: "123",
+        commitSha: "a".repeat(40),
+        profileIds: ["crest"],
+        modelIds: ["gemini", "opus"],
+        snapshot: fakeSnapshot,
+        env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+        allowLocalDryRun: true,
+        evaluator: mismatchEvaluator,
+      }),
+    ).rejects.toThrow(GlobalScoreConsistencyError);
+    expect(calledModels).toEqual(["gemini-neon-1-xhard"]); // stopped early before Opus!
+
+    // 2. Low coverage floor failure aborts immediately
+    const lowCoverageEvaluator: ModelEvaluator = {
+      async evaluate() {
+        return {
+          severityCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+          domainCoverageScore: 5,
+          tokenUsage: { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 },
+          privateFindings: [],
+        };
+      },
+    };
+    await expect(
+      executeAttestationRun({
+        companySlug: "acme",
+        repositoryId: "123",
+        commitSha: "a".repeat(40),
+        profileIds: ["crest"],
+        modelIds: ["gemini"],
+        snapshot: fakeSnapshot,
+        env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+        allowLocalDryRun: true,
+        evaluator: lowCoverageEvaluator,
+      }),
+    ).rejects.toThrow(/INSUFFICIENT_COVERAGE|minimum consistency floor/i);
+
+    // 3. Extreme cross-model divergence aborts cleanly
+    const divergentEvaluator: ModelEvaluator = {
+      async evaluate({ model }) {
+        if (model.modelId === "gemini-neon-1-xhard") {
+          return {
+            severityCounts: { critical: 0, high: 0, medium: 0, low: 0, info: 0 },
+            domainCoverageScore: 100,
+            tokenUsage: { inputTokens: 1000, outputTokens: 200, totalTokens: 1200 },
+            privateFindings: [],
+          };
+        }
+        return {
+          severityCounts: { critical: 4, high: 4, medium: 0, low: 0, info: 0 },
+          domainCoverageScore: 60,
+          tokenUsage: { inputTokens: 1000, outputTokens: 400, totalTokens: 1400 },
+          privateFindings: [
+            ...Array.from({ length: 4 }, (_, i) => ({
+              id: `C-${i}`,
+              severity: "critical" as const,
+              domain: "Auth",
+              title: "Crit",
+              location: "src/index.ts:1",
+              description: "desc",
+              remediation: "fix",
+            })),
+            ...Array.from({ length: 4 }, (_, i) => ({
+              id: `H-${i}`,
+              severity: "high" as const,
+              domain: "Auth",
+              title: "High",
+              location: "src/index.ts:1",
+              description: "desc",
+              remediation: "fix",
+            })),
+          ],
+        };
+      },
+    };
+    await expect(
+      executeAttestationRun({
+        companySlug: "acme",
+        repositoryId: "123",
+        commitSha: "a".repeat(40),
+        profileIds: ["crest"],
+        modelIds: ["gemini", "opus"],
+        snapshot: fakeSnapshot,
+        env: { GITHUB_ACTIONS: "true", RUNNER_ENVIRONMENT: "github-hosted" },
+        allowLocalDryRun: true,
+        evaluator: divergentEvaluator,
+      }),
+    ).rejects.toThrow(/multi-model score spread/i);
+
+    // 4. Credit reservation release endpoint helper returns credits cleanly
+    const released = await releasePlatformCreditReservation({
+      platformApiOrigin: "https://api.23security.io",
+      oidcToken: "oidc-jwt",
+      companySlug: "acme",
+      reservationId: "res_1234567890",
+      reason: "Early fail-out: FINDINGS_COUNT_MISMATCH",
+      fetchImpl: async (url, init) => {
+        expect(String(url)).toBe("https://api.23security.io/api/v1/attestations/preflight/release");
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, string>;
+        expect(body.reservationId).toBe("res_1234567890");
+        return new Response(JSON.stringify({ released: true, remainingCredits: 5 }), { status: 200 });
+      },
+    });
+    expect(released.released).toBe(true);
+    expect(released.remainingCredits).toBe(5);
+  });
+
+  it("captures SOC 2/Access/SDLC visual screenshots, seals with post-quantum ML-KEM-768, verifies offline, and pushes to Git orphan branch + S3/R2/GCS buckets", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "23sec-evidence-test-"));
+    const artDir = join(dir, ".23security-artifacts");
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: dir });
+      execFileSync("git", ["config", "user.email", "ci@acme.example.com"], { cwd: dir });
+      execFileSync("git", ["config", "user.name", "CI Bot"], { cwd: dir });
+      writeFileSync(join(dir, "CODEOWNERS"), "* @security-team\n");
+      writeFileSync(join(dir, "SECURITY.md"), "# Security Policy\n");
+      writeFileSync(join(dir, "index.ts"), "export const v = 1;\n");
+      execFileSync("git", ["add", "."], { cwd: dir });
+      execFileSync("git", ["commit", "-m", "init"], { cwd: dir });
+
+      const snap = readGitTreeReadOnly({ rootDir: dir });
+
+      // Mock GitHub branch protection + Okta MFA APIs
+      const mockFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/branches/main/protection")) {
+          return new Response(
+            JSON.stringify({
+              required_pull_request_reviews: { required_approving_review_count: 2 },
+              enforce_admins: { enabled: true },
+              allow_force_pushes: { enabled: false },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/orgs/acme")) {
+          return new Response(
+            JSON.stringify({ two_factor_requirement_enabled: true, default_repository_permission: "read" }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("acme.okta.com")) {
+          return new Response(JSON.stringify([{ id: "pol_1", status: "ACTIVE" }]), { status: 200 });
+        }
+        return new Response("{}", { status: 200 });
+      };
+
+      const evidencePayload = await collectComplianceEvidence({
+        companySlug: "acme-corp",
+        repository: "acme/core-api",
+        scmProvider: "github",
+        repoDir: dir,
+        commitSha: snap.commitSha,
+        treeSha: snap.treeSha,
+        profiles: ["soc2-type2", "iso-27001"],
+        env: {
+          SEC23_GITHUB_READONLY_TOKEN: "ghp_readonly",
+          SEC23_OKTA_DOMAIN: "acme.okta.com",
+          SEC23_OKTA_READONLY_TOKEN: "okta_ro_tok",
+        },
+        fetchImpl: mockFetch,
+      });
+
+      expect(evidencePayload.manifest.controls.length).toBe(4);
+      expect(evidencePayload.files.some((f) => f.path.startsWith("screenshots/") && f.path.endsWith(".svg"))).toBe(true);
+      expect(evidencePayload.files.some((f) => f.path === "auditor-packet.html")).toBe(true);
+
+      // Seal with post-quantum NIST FIPS 203 ML-KEM-768 + AES-256-GCM
+      const kp = generateEvidenceKeyPair();
+      const { envelope } = sealEvidenceVault(evidencePayload, { publicKeyB64url: kp.publicKeyB64url });
+      expect(envelope.encryptionAlg).toBe("ML-KEM-768-AES-256-GCM");
+      expect(JSON.stringify(envelope)).not.toContain("acme.okta.com"); // zero plaintext leakage!
+
+      // Open & cryptographically verify offline
+      const opened = openEvidenceVault(envelope, {
+        secretKeyB64url: kp.secretKeyB64url,
+        expectedBundleSha256: envelope.bundleSha256,
+      });
+      expect(opened.valid).toBe(true);
+      expect(opened.payload.manifest.controls).toHaveLength(4);
+
+      // Wrong expected bundle digest must fail verification
+      const tamperedCheck = openEvidenceVault(envelope, {
+        secretKeyB64url: kp.secretKeyB64url,
+        expectedBundleSha256: `sha256:${"0".repeat(64)}`,
+      });
+      expect(tamperedCheck.valid).toBe(false);
+
+      // Sanitized metadata passes strict zero-leak payload check
+      const vaultMeta = buildSanitizedEvidenceVaultMetadata(envelope, ["artifact", "git", "s3", "r2", "gcs"]);
+      expect(vaultMeta.controlsEvaluated).toBe(4);
+      expect(vaultMeta.controlsPassed).toBe(4);
+
+      // Push sealed vault to orphan Git branch without mutating `main` working tree
+      const gitRes = pushEvidenceVaultToGitBranch({
+        repoDir: dir,
+        branch: "23sec-evidence",
+        objectPath: "evidence/acme-corp/2027-01-02/run1.23sec-vault.enc",
+        vaultBytes: Buffer.from(JSON.stringify(envelope), "utf8"),
+        commitMessage: "seal evidence",
+        push: false,
+      });
+      expect(gitRes.ok).toBe(true);
+      const evidenceTree = execFileSync("git", ["ls-tree", "-r", "--name-only", "23sec-evidence"], {
+        cwd: dir,
+        encoding: "utf8",
+      }).trim();
+      expect(evidenceTree).toBe("evidence/acme-corp/2027-01-02/run1.23sec-vault.enc");
+
+      // Parse & push to AWS S3 (SigV4 + Object Lock), Cloudflare R2 (SigV4), and GCS (OAuth2 Bearer & HMAC)
+      const requests: Array<{ url: string; method: string; headers: Record<string, string> }> = [];
+      const bucketFetch: typeof fetch = async (input, init) => {
+        requests.push({
+          url: String(input),
+          method: init?.method ?? "GET",
+          headers: (init?.headers ?? {}) as Record<string, string>,
+        });
+        return new Response("", { status: 200 });
+      };
+
+      const s3Res = await pushEvidenceVaultToBucket({
+        target: parseEvidenceBucketTarget({ bucketUrl: "s3://acme-soc2/audit", s3Region: "eu-central-1" }),
+        objectKey: "run1.23sec-vault.enc",
+        vaultBytes: Buffer.from(JSON.stringify(envelope)),
+        accessKeyId: "AKIAEXAMPLE123456",
+        secretAccessKey: "secret-key-example",
+        objectLockMode: "COMPLIANCE",
+        objectLockDays: 365,
+        fetchImpl: bucketFetch,
+      });
+      expect(s3Res.ok).toBe(true);
+      expect(requests[0]?.url).toBe("https://acme-soc2.s3.eu-central-1.amazonaws.com/audit/run1.23sec-vault.enc");
+      expect(requests[0]?.headers.Authorization).toContain("AWS4-HMAC-SHA256");
+      expect(requests[0]?.headers["x-amz-object-lock-mode"]).toBe("COMPLIANCE");
+
+      const r2Res = await pushEvidenceVaultToBucket({
+        target: parseEvidenceBucketTarget({
+          bucketUrl: "r2://acme-r2-vault/soc2",
+          s3Endpoint: "https://acct123.r2.cloudflarestorage.com",
+        }),
+        objectKey: "run1.23sec-vault.enc",
+        vaultBytes: Buffer.from(JSON.stringify(envelope)),
+        accessKeyId: "r2-access-key",
+        secretAccessKey: "r2-secret-key",
+        fetchImpl: bucketFetch,
+      });
+      expect(r2Res.ok).toBe(true);
+      expect(requests[1]?.url).toBe("https://acct123.r2.cloudflarestorage.com/acme-r2-vault/soc2/run1.23sec-vault.enc");
+      expect(requests[1]?.headers.Authorization).toContain("/auto/s3/aws4_request");
+
+      const gcsRes = await pushEvidenceVaultToBucket({
+        target: parseEvidenceBucketTarget({ bucketUrl: "gs://acme-gcs-audit/23sec" }),
+        objectKey: "run1.23sec-vault.enc",
+        vaultBytes: Buffer.from(JSON.stringify(envelope)),
+        gcsBearerToken: "ya29.test_gcs_bearer",
+        fetchImpl: bucketFetch,
+      });
+      expect(gcsRes.ok).toBe(true);
+      expect(requests[2]?.url).toContain("https://storage.googleapis.com/upload/storage/v1/b/acme-gcs-audit/o");
+      expect(requests[2]?.headers.Authorization).toBe("Bearer ya29.test_gcs_bearer");
+
+      // Multi-sink delivery refuses unencrypted remote push
+      const { envelope: plainEnv } = sealEvidenceVault(evidencePayload, { allowUnencryptedLocal: true });
+      await expect(
+        deliverEvidenceVaultToSinks({
+          envelope: plainEnv,
+          runTag: "run1",
+          config: { sinks: ["s3"], artifactDir: artDir, repoDir: dir, bucketUrl: "s3://acme/audit" },
+        }),
+      ).rejects.toThrow(/refusing to push an unencrypted evidence vault/i);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -197,6 +197,19 @@ export function formatSnapshotPromptBody(entries: readonly RepoFileEntry[]): str
     .join("\n");
 }
 
+export function composePromptSnapshotBody(
+  snapshotPromptBody: string,
+  sandboxTranscriptBody?: string,
+): string {
+  if (!sandboxTranscriptBody || sandboxTranscriptBody.trim().length === 0) {
+    return snapshotPromptBody;
+  }
+  const safeTranscript = sandboxTranscriptBody
+    .replaceAll(SNAPSHOT_START_MARKER, "<<<23SEC_SNAPSHOT_START_ESCAPED>>>")
+    .replaceAll(SNAPSHOT_END_MARKER, "<<<23SEC_SNAPSHOT_END_ESCAPED>>>");
+  return `${snapshotPromptBody}\n\n<<<23SEC_TOOL_TRANSCRIPT_START>>>\n${safeTranscript}\n<<<23SEC_TOOL_TRANSCRIPT_END>>>`;
+}
+
 /**
  * Returns the exact UTF-8 byte sequence that appears between `<<<23SEC_SNAPSHOT_START>>>`
  * and `<<<23SEC_SNAPSHOT_END>>>` inside a JSON-encoded prompt string.
@@ -434,6 +447,7 @@ export function verifyGitRepositoryAgainstOpening(params: {
   expectedSnapshotByteLength?: number;
   opening: SnapshotCommitmentOpening;
   branch?: string;
+  sandboxTranscriptBody?: string;
 }): GitAuditVerificationResult {
   const errors: string[] = [];
   let commitExists = false;
@@ -479,7 +493,13 @@ export function verifyGitRepositoryAgainstOpening(params: {
         errors.push(`Git treeSha mismatch (expected ${params.treeSha}, resolved ${snapshot.treeSha}).`);
       }
 
-      computedByteLength = snapshot.snapshotJsonEscapedBytes.byteLength;
+      const composedBody = composePromptSnapshotBody(
+        snapshot.snapshotPromptBody,
+        params.sandboxTranscriptBody,
+      );
+      const encodedBytes = encodeSnapshotForJsonPrompt(composedBody);
+
+      computedByteLength = encodedBytes.byteLength;
       const expectedLen = params.expectedSnapshotByteLength ?? params.opening.snapshotByteLength;
       snapshotByteLengthMatches = computedByteLength === expectedLen;
       if (!snapshotByteLengthMatches) {
@@ -497,7 +517,7 @@ export function verifyGitRepositoryAgainstOpening(params: {
           : params.opening.alg === "blake3"
             ? "blake3"
             : "sha256";
-        computedCommitment = computeBlindedCommitment(alg, snapshot.snapshotJsonEscapedBytes, blinder);
+        computedCommitment = computeBlindedCommitment(alg, encodedBytes, blinder);
         snapshotCommitmentMatches = computedCommitment === params.expectedSnapshotCommitment;
         if (!snapshotCommitmentMatches) {
           errors.push(

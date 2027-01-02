@@ -4,6 +4,10 @@
   "category": "Government & Public Sector",
   "focusArea": "US federal cloud controls, boundary isolation, FIPS/crypto hygiene, and access control rigor.",
   "rigorWeight": 1.15,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "AC — Access Control & Least Privilege",
     "AU — Tamper-Evident Audit Logging",

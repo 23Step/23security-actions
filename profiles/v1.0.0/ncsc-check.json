@@ -4,6 +4,10 @@
   "category": "Government & Public Sector",
   "focusArea": "UK public-sector and government system security baselines.",
   "rigorWeight": 1.1,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "UK Public Sector Auth & Protective Monitoring",
     "Lateral Movement & Privilege Escalation Paths",

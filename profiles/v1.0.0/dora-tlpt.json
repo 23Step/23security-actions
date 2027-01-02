@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "EU Digital Operational Resilience Act threat-led testing and ICT resilience.",
   "rigorWeight": 1.2,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "ICT Critical Function Continuity & Fail-Closed Design",
     "Third-Party / Supply-Chain Dependency Risk",
