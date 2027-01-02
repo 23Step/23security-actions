@@ -1,4 +1,4 @@
-name: 23Security Universal zkTLS + Git-Lock Attestation (V2.0)
+name: 23Security Universal zkTLS + Git-Lock Attestation (V1.0)
 
 on:
   workflow_call:
@@ -38,9 +38,9 @@ on:
         default: 30
         type: number
       runner_image:
-        description: "Pinned official 23sec-runner container image (contains Node 22 + 23sec-zktls-prover binary)"
+        description: "Official 23sec-runner container image (default floating :v1 for V1.0 zero-drift patches, or pin :v1.0.0)"
         required: false
-        default: "ghcr.io/23step/23sec-runner:v2.0.0"
+        default: "ghcr.io/23step/23sec-runner:v1"
         type: string
     secrets:
       GEMINI_API_KEY:

@@ -16,7 +16,8 @@ schedules:
 pool:
   vmImage: ubuntu-latest
 
-container: ghcr.io/23step/23sec-runner:v2.0.0
+# Floating :v1 tracks V1.0 bugfixes with zero score drift; pin :v1.0.0 for strict change control.
+container: ghcr.io/23step/23sec-runner:v1
 
 steps:
   - checkout: self

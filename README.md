@@ -19,11 +19,13 @@ Runs identically across **GitHub Actions** (hosted or self-hosted), **GitLab CI*
 
 ## Universal Usage Across Repo Providers
 
+> **Versioning & Score Stability:** Floating `@v1` / `:v1` tracks non-breaking `v1.x.y` bugfixes and features while keeping `23Sec-V1.0` models and methodology prompts frozen (zero score drift). Use `@v1.0.0` / `:v1.0.0` (or commit/digest pins) for strict change control. See [`VERSIONING.md`](VERSIONING.md) for the full `MAJOR / MINOR / PATCH` contract.
+
 ### GitLab CI ([`ci/gitlab/23sec-attest.yml`](ci/gitlab/23sec-attest.yml))
 Zero-secret OIDC on GitLab.com via `id_tokens:` (or set `SEC23_RUN_TOKEN` on GitLab Self-Managed):
 ```yaml
 23security_attest:
-  image: ghcr.io/23step/23sec-runner:v2.0.0
+  image: ghcr.io/23step/23sec-runner:v1
   variables:
     SEC23_COMPANY_SLUG: your-company
     SEC23_PROFILES: "crest,soc2-type2,owasp-asvs"
@@ -44,7 +46,7 @@ Uses the exact same unified runner (works on both GitHub-hosted and self-hosted 
 ```yaml
 jobs:
   attest:
-    uses: 23Step/23security-actions/.github/workflows/23sec-attest.yml@v2.0.0
+    uses: 23Step/23security-actions/.github/workflows/23sec-attest.yml@v1
     permissions:
       contents: read
       id-token: write

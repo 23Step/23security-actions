@@ -11,7 +11,8 @@
 #   - On GitLab Self-Managed: set masked CI variable `SEC23_RUN_TOKEN` from https://23security.io/portal
 
 .23security_attest:
-  image: ghcr.io/23step/23sec-runner:v2.0.0
+  # Floating :v1 tracks V1.0 bugfixes with zero score drift; pin :v1.0.0 for strict change control.
+  image: ghcr.io/23step/23sec-runner:v1
   variables:
     GIT_DEPTH: "1"
     SEC23_COMPANY_SLUG: "your-company"

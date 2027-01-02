@@ -256,7 +256,7 @@ function parseAnthropicSseText(sseText: string): {
 }
 
 /**
- * Universal Proxy-Mode TLS 1.3 zkTLS Evaluator (`23Sec V2.0`).
+ * Universal Proxy-Mode TLS 1.3 zkTLS Evaluator (`23Sec V1.0`).
  * Works identically on GitHub, GitLab, Bitbucket, Azure DevOps, Jenkins, and self-hosted Git:
  * - Connects to the pinned official LLM provider through 23Security's blind TLSNotary verifier
  * - Redacts BYOK API keys, repository source code, and privateFindings from the verifier
