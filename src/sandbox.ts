@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RunnerCapability, TestingProfile } from "./profiles.js";
 import { computeRunnerCapabilities } from "./profiles.js";
+import { gitSafeDirArgs } from "./security-utils.js";
 
 export const TEST_TRANSCRIPT_START_MARKER = "<<<23SEC_TOOL_TRANSCRIPT_START>>>";
 export const TEST_TRANSCRIPT_END_MARKER = "<<<23SEC_TOOL_TRANSCRIPT_END>>>";
@@ -472,7 +473,7 @@ export const defaultSandboxCommandRunner: SandboxCommandRunner = {
 
 function materializeGitTreeIntoTempDir(repoDir: string, treeSha: string): string {
   const sandboxRoot = mkdtempSync(join(tmpdir(), "23sec-sandbox-"));
-  const archive = execFileSync("git", ["-c", "safe.directory=*", "-C", repoDir, "archive", "--format=tar", treeSha], {
+  const archive = execFileSync("git", [...gitSafeDirArgs(repoDir), "-C", repoDir, "archive", "--format=tar", treeSha], {
     maxBuffer: 256 * 1024 * 1024,
   });
   execFileSync("tar", ["-xf", "-", "-C", sandboxRoot], {

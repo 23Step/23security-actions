@@ -10,4 +10,5 @@ export * from "./sandbox-planner.js";
 export * from "./evidence.js";
 export * from "./evidence-sink.js";
 export * from "./zktls.js";
+export * from "./security-utils.js";
 export * from "./runner/engine.js";

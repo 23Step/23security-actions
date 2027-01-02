@@ -119,19 +119,24 @@ jobs:
           RUN_ID: ${{ needs.attest.outputs.run_id }}
         run: |
           set -euo pipefail
+          BRANCH_LOWER="${EVIDENCE_BRANCH,,}"
+          if [[ ! "$EVIDENCE_BRANCH" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$ ]] || [[ "$EVIDENCE_BRANCH" == *".."* ]] || [[ "$EVIDENCE_BRANCH" == *"@{"* ]] || [[ "$EVIDENCE_BRANCH" == *"//"* ]] || [[ "$EVIDENCE_BRANCH" == *"/" ]] || [[ "$EVIDENCE_BRANCH" == *"." ]] || [[ "$EVIDENCE_BRANCH" == *".lock" ]] || [[ "$BRANCH_LOWER" == "main" ]] || [[ "$BRANCH_LOWER" == "master" ]]; then
+            echo "::error::Refusing unsafe evidence_git_branch: ${EVIDENCE_BRANCH}" >&2
+            exit 2
+          fi
           VAULT_FILE=".downloaded-23sec/evidence-vault.23sec-vault.enc"
           if [ ! -f "$VAULT_FILE" ]; then
             echo "No encrypted vault found in artifact; skipping Git archive."
             exit 0
           fi
-          ENC_ALG=$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (v.encryptionAlg === "NONE") process.exit(2); console.log(v.encryptionAlg);' "$VAULT_FILE")
+          ENC_ALG=$(node -e 'const ALLOWED = new Set(["ML-KEM-768-AES-256-GCM", "AES-256-GCM-SCRYPT", "AES-256-GCM-PBKDF2"]); const v = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if (!ALLOWED.has(v.encryptionAlg)) process.exit(2); console.log(v.encryptionAlg);' "$VAULT_FILE")
           DATE_PART=$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(String(v.capturedAt).slice(0,10));' "$VAULT_FILE")
           COMMIT_SHORT=$(node -e 'const v = JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(String(v.commitSha).slice(0,12));' "$VAULT_FILE")
           OBJ_PATH="evidence/23sec/${DATE_PART}/${COMMIT_SHORT}-${RUN_ID:-run}.23sec-vault.enc"
           echo "Verified vault encryptionAlg=${ENC_ALG}; archiving to origin#${EVIDENCE_BRANCH}:${OBJ_PATH}"
 
           BLOB_SHA=$(git hash-object -w "$VAULT_FILE")
-          git fetch origin "${EVIDENCE_BRANCH}:refs/heads/${EVIDENCE_BRANCH}" 2>/dev/null || true
+          git fetch -- origin "${EVIDENCE_BRANCH}:refs/heads/${EVIDENCE_BRANCH}" 2>/dev/null || true
           PARENT_SHA=$(git rev-parse --verify "refs/heads/${EVIDENCE_BRANCH}" 2>/dev/null || true)
 
           if [ -n "$PARENT_SHA" ]; then
@@ -161,5 +166,5 @@ jobs:
             NEW_COMMIT=$(git commit-tree "$TREE_SHA" -m "chore(23security): initialize encrypted evidence vault (${COMMIT_SHORT} / ${RUN_ID:-run})")
           fi
           git update-ref "refs/heads/${EVIDENCE_BRANCH}" "$NEW_COMMIT"
-          git push origin "refs/heads/${EVIDENCE_BRANCH}:refs/heads/${EVIDENCE_BRANCH}"
+          git push -- origin "refs/heads/${EVIDENCE_BRANCH}:refs/heads/${EVIDENCE_BRANCH}"
           echo "Archived encrypted vault to origin#${EVIDENCE_BRANCH}:${OBJ_PATH} (${NEW_COMMIT})"

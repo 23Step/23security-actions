@@ -21,6 +21,11 @@ on:
         options:
           - dev
           - staging
+      container_image:
+        description: "Optional 23sec-runner container image tag to smoke-test inside a live GitHub Actions non-root container job"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -53,7 +58,7 @@ jobs:
           npm run profiles:verify
 
       - name: Setup Rust Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: zktls
 
@@ -89,7 +94,7 @@ jobs:
           npm run build
 
       - name: Setup Rust Cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: zktls
 
@@ -120,6 +125,8 @@ jobs:
           trivy image --download-db-only --cache-dir "${RUNNER_TEMP}/23sec-vuln-db" \
             --db-repository public.ecr.aws/aquasecurity/trivy-db:2,ghcr.io/aquasecurity/trivy-db:2
 
+          trivy fs --scanners misconfig --exit-code 1 Dockerfile
+
       - name: Run Full Dev/Staging E2E Suite (Real Gemini Free-Tier Key + Local zkTLS Verifier)
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -132,3 +139,71 @@ jobs:
             exit 1
           fi
           npm run test:e2e
+
+  container-nonroot-smoke:
+    name: Live GitHub Actions Non-Root Container Smoke (checkout + 23sec-runner + upload-artifact)
+    if: github.event_name == 'workflow_dispatch' && inputs.container_image != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: ${{ inputs.container_image }}
+    steps:
+      - name: Read-Only Repository Checkout Inside Non-Root Container
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          lfs: false
+          submodules: false
+          fetch-depth: 1
+
+      - name: Verify Non-Root UID, Offline Scanners, Git Safe Directory & 23sec-runner Dry-Run
+        id: smoke
+        run: |
+          set -euo pipefail
+          id
+          test "$(id -u)" -ne 0
+          23sec-runner --help >/dev/null
+          23sec-verify --help >/dev/null
+          gitleaks detect --no-git --redact --no-banner --source . --exit-code 0
+          trivy fs --offline-scan --skip-db-update --cache-dir "${SEC23_VULN_DB_DIR}" --scanners vuln,misconfig,secret --exit-code 0 .
+          trivy fs --scanners misconfig --exit-code 1 Dockerfile
+          node -e '
+            const http = require("node:http");
+            const { spawnSync } = require("node:child_process");
+            const srv = http.createServer((req, res) => {
+              res.setHeader("Content-Type", "application/json");
+              if (req.url === "/api/v1/attestations/preflight") {
+                return res.end(JSON.stringify({ ready: true, dryRun: true, companySlug: "smoke", repository: "23step/23security-actions", scmProvider: "github", remainingCredits: 0 }));
+              }
+              if (req.url === "/api/v1/attestations/submit") {
+                return res.end(JSON.stringify({ runId: "run_containersmoke01", status: "dry_run", dryRun: true, scores: [{ scoreIdentifier: "23Sec-V1.0-Gemini", score: 0, grade: "F", dryRun: true }] }));
+              }
+              res.statusCode = 404; res.end("{}");
+            });
+            srv.listen(0, "127.0.0.1", () => {
+              const port = srv.address().port;
+              const r = spawnSync("23sec-runner", ["attest", "--dry-run"], {
+                stdio: "inherit",
+                env: {
+                  ...process.env,
+                  SEC23_LOCAL_DEV_API: `http://127.0.0.1:${port}`,
+                  SEC23_RUN_TOKEN: "23sec_rt_container_smoke",
+                  SEC23_COMPANY_SLUG: "smoke",
+                  SEC23_PROFILES: "crest",
+                  SEC23_MODELS: "gemini",
+                  SEC23_ARTIFACT_DIR: ".23security-artifacts",
+                },
+              });
+              srv.close(() => process.exit(r.status ?? 1));
+            });
+          '
+          test -f .23security-artifacts/dry-run-result.json
+          test -f .23security-artifacts/compliance-report.md
+
+      - name: Upload Private Artifacts From Non-Root Container
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: container-nonroot-smoke-${{ github.run_id }}
+          path: .23security-artifacts/
+          include-hidden-files: true
+          retention-days: 1

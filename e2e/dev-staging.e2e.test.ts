@@ -670,6 +670,7 @@ describe("23security-actions Dev/Staging E2E Suite (Real Rust zkTLS + Real Gemin
         join(artDir, "attestation.json"),
         "--jwks",
         `http://127.0.0.1:${platformPort}/.well-known/23sec-jwks.json`,
+        "--allow-insecure-http",
         "--require-pqc",
         "--verify-git",
         repoDir,

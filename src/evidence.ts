@@ -6,14 +6,43 @@ import {
   scryptSync,
 } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import type { ScmProvider } from "./zktls.js";
 import type { SanitizedEvidenceVaultMetadataPayload } from "./sanitizer.js";
+import {
+  assertSafeHttpsEndpointUrl,
+  assertSafePublicHostname,
+  assertSafeVaultRelativePath,
+  encodeUrlPathSegments,
+  gitSafeDirArgs,
+  resolveSafeVaultExtractPath,
+} from "./security-utils.js";
 
 export type EvidenceControlStatus = "pass" | "warn" | "fail" | "info";
 export type EvidenceSinkKind = "artifact" | "git" | "s3" | "r2" | "gcs";
+
+export interface ScryptKdfParams {
+  N: number;
+  r: number;
+  p: number;
+}
+
+/** OWASP-aligned scrypt parameters for passphrase-encrypted evidence vaults (N=2^17, r=8, p=1). */
+export const SCRYPT_HARDENED_PARAMS: Readonly<ScryptKdfParams & { maxmem: number }> = Object.freeze({
+  N: 131072,
+  r: 8,
+  p: 1,
+  maxmem: 256 * 1024 * 1024,
+});
+
+const LEGACY_SCRYPT_PARAMS: Readonly<ScryptKdfParams & { maxmem: number }> = Object.freeze({
+  N: 16384,
+  r: 8,
+  p: 1,
+  maxmem: 32 * 1024 * 1024,
+});
 
 export interface EvidenceControlRecord {
   id: string;
@@ -68,7 +97,7 @@ export interface MlKem768EvidenceKeyPair {
 
 export interface SealedEvidenceVaultEnvelope {
   envelopeVersion: "23sec.sealed-vault.v1";
-  encryptionAlg: "ML-KEM-768-AES-256-GCM" | "AES-256-GCM-PBKDF2" | "NONE";
+  encryptionAlg: "ML-KEM-768-AES-256-GCM" | "AES-256-GCM-SCRYPT" | "AES-256-GCM-PBKDF2" | "NONE";
   bundleSha256: string;
   capturedAt: string;
   companySlug: string;
@@ -82,6 +111,7 @@ export interface SealedEvidenceVaultEnvelope {
   kemCipherTextB64url?: string;
   keyFingerprintSha256?: string;
   kdfSaltB64url?: string;
+  kdfParams?: ScryptKdfParams;
   ivB64url?: string;
   authTagB64url?: string;
   ciphertextB64url?: string;
@@ -128,7 +158,7 @@ function escapeXml(text: string): string {
 
 function runGitSafe(repoDir: string, args: string[]): string {
   try {
-    return execFileSync("git", ["-c", "safe.directory=*", ...args], {
+    return execFileSync("git", [...gitSafeDirArgs(repoDir), ...args], {
       cwd: repoDir,
       encoding: "utf8",
       timeout: 5000,
@@ -137,6 +167,32 @@ function runGitSafe(repoDir: string, args: string[]): string {
   } catch {
     return "";
   }
+}
+
+function resolveOktaHostname(rawDomain: string): string {
+  const trimmed = rawDomain.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    const parsed = assertSafeHttpsEndpointUrl(trimmed, "SEC23_OKTA_DOMAIN");
+    if (parsed.pathname !== "/" || parsed.search || parsed.hash || parsed.port) {
+      throw new Error(`Invalid SEC23_OKTA_DOMAIN "${rawDomain}": must be a hostname without path, query, or port.`);
+    }
+    return assertSafePublicHostname(parsed.hostname, "SEC23_OKTA_DOMAIN");
+  }
+  return assertSafePublicHostname(trimmed, "SEC23_OKTA_DOMAIN");
+}
+
+function validateScryptKdfParams(params: ScryptKdfParams): ScryptKdfParams & { maxmem: number } {
+  const { N, r, p } = params;
+  const isPow2 = Number.isInteger(N) && N >= 16384 && N <= 524288 && (N & (N - 1)) === 0;
+  if (!isPow2 || !Number.isInteger(r) || r < 1 || r > 32 || !Number.isInteger(p) || p < 1 || p > 16) {
+    throw new Error(`Invalid scrypt kdfParams in evidence vault envelope (N=${N}, r=${r}, p=${p}).`);
+  }
+  const estimatedBytes = 128 * N * r;
+  const maxmem = Math.max(256 * 1024 * 1024, estimatedBytes * 2);
+  if (maxmem > 512 * 1024 * 1024) {
+    throw new Error(`scrypt kdfParams exceed maximum memory safety bound (N=${N}, r=${r}).`);
+  }
+  return { N, r, p, maxmem };
 }
 
 /**
@@ -224,7 +280,10 @@ export function renderEvidenceScreenshotSvg(params: {
 `;
 }
 
-function renderAuditorPacketHtml(manifest: EvidenceVaultManifest, svgFilenames: readonly string[]): string {
+function renderAuditorPacketHtml(
+  meta: { companySlug: string; repository: string; commitSha: string; treeSha: string; capturedAt: string },
+  svgFilenames: readonly string[],
+): string {
   const images = svgFilenames
     .map(
       (f) =>
@@ -235,12 +294,12 @@ function renderAuditorPacketHtml(manifest: EvidenceVaultManifest, svgFilenames: 
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>23Security Auditor Evidence Packet — ${escapeXml(manifest.companySlug)}</title>
+  <title>23Security Auditor Evidence Packet — ${escapeXml(meta.companySlug)}</title>
   <style>body{font-family:Inter,system-ui,sans-serif;background:#f1f5f9;color:#0f172a;margin:0;padding:24px;max-width:1100px;margin-inline:auto}h1{margin:0 0 8px}code{font-family:ui-monospace,monospace;font-size:12px}</style>
 </head>
 <body>
-  <h1>23Security Auditor Evidence Packet — ${escapeXml(manifest.companySlug)}</h1>
-  <p>Repository: <code>${escapeXml(manifest.repository)}</code> · Commit: <code>${escapeXml(manifest.commitSha)}</code> · Captured: <code>${escapeXml(manifest.capturedAt)}</code> · Bundle SHA-256: <code>${escapeXml(manifest.bundleSha256)}</code></p>
+  <h1>23Security Auditor Evidence Packet — ${escapeXml(meta.companySlug)}</h1>
+  <p>Repository: <code>${escapeXml(meta.repository)}</code> · Commit: <code>${escapeXml(meta.commitSha)}</code> · Tree: <code>${escapeXml(meta.treeSha)}</code> · Captured: <code>${escapeXml(meta.capturedAt)}</code> · Integrity: attested via <code>evidence-manifest.json</code></p>
   ${images}
 </body>
 </html>
@@ -282,324 +341,332 @@ export async function collectComplianceEvidence(
   const rawTranscripts: Array<{ name: string; content: string }> = [];
 
   if (includeControlScreenshots) {
-  // 1. Universal Git SDLC Evidence (works offline across ALL 5 SCMs + Jenkins / bare Git)
-  const recentLog = runGitSafe(options.repoDir, [
-    "log",
-    "-n",
-    "10",
-    "--pretty=format:%H|%G?|%an|%cn|%cI|%s",
-    options.commitSha,
-  ]);
-  const commits = recentLog ? recentLog.split("\n").filter(Boolean) : [];
-  const signedCount = commits.filter((line) => {
-    const sig = line.split("|")[1];
-    return sig === "G" || sig === "U";
-  }).length;
-  const separatedCommitterCount = commits.filter((line) => {
-    const parts = line.split("|");
-    return parts[2] && parts[3] && parts[2] !== parts[3];
-  }).length;
+    // 1. Universal Git SDLC Evidence (works offline across ALL 5 SCMs + Jenkins / bare Git)
+    const recentLog = runGitSafe(options.repoDir, [
+      "log",
+      "-n",
+      "10",
+      "--pretty=format:%H|%G?|%an|%cn|%cI|%s",
+      options.commitSha,
+    ]);
+    const commits = recentLog ? recentLog.split("\n").filter(Boolean) : [];
+    const signedCount = commits.filter((line) => {
+      const sig = line.split("|")[1];
+      return sig === "G" || sig === "U";
+    }).length;
+    const separatedCommitterCount = commits.filter((line) => {
+      const parts = line.split("|");
+      return parts[2] && parts[3] && parts[2] !== parts[3];
+    }).length;
 
-  const hasCodeowners =
-    existsSync(join(options.repoDir, "CODEOWNERS")) ||
-    existsSync(join(options.repoDir, ".github", "CODEOWNERS")) ||
-    existsSync(join(options.repoDir, ".gitlab", "CODEOWNERS"));
-  const hasSecurityMd =
-    existsSync(join(options.repoDir, "SECURITY.md")) ||
-    existsSync(join(options.repoDir, ".github", "SECURITY.md"));
+    const hasCodeowners =
+      existsSync(join(options.repoDir, "CODEOWNERS")) ||
+      existsSync(join(options.repoDir, ".github", "CODEOWNERS")) ||
+      existsSync(join(options.repoDir, ".gitlab", "CODEOWNERS"));
+    const hasSecurityMd =
+      existsSync(join(options.repoDir, "SECURITY.md")) ||
+      existsSync(join(options.repoDir, ".github", "SECURITY.md"));
 
-  const gitRaw = JSON.stringify(
-    {
-      scmProvider: options.scmProvider,
-      repository: options.repository,
-      commitSha: options.commitSha,
-      treeSha: options.treeSha,
-      sampleSize: commits.length,
-      signedCommits: signedCount,
-      separatedAuthorCommitter: separatedCommitterCount,
-      hasCodeowners,
-      hasSecurityMd,
-    },
-    null,
-    2,
-  );
-  rawTranscripts.push({ name: "raw/git-sdlc.json", content: gitRaw });
-
-  controls.push({
-    id: "CC8.1-GIT",
-    framework: "soc2-type2",
-    domain: "SDLC & Change Management",
-    title: "Git Commit Provenance & Code Ownership Controls",
-    status: hasCodeowners || signedCount > 0 ? "pass" : "warn",
-    sourceHost: options.scmProvider === "github" ? "github.com" : options.scmProvider,
-    sourceEndpoint: `git://${options.repository}@${options.commitSha.slice(0, 12)}`,
-    caTrust: "local-git",
-    summary: `Sampled ${commits.length} commits (${signedCount} cryptographically signed; ${separatedCommitterCount} author≠committer; CODEOWNERS=${hasCodeowners ? "present" : "missing"}).`,
-    details: [
-      { label: "Sampled Commits", value: String(commits.length) },
-      { label: "Signed Commits", value: `${signedCount}/${commits.length}` },
-      { label: "CODEOWNERS", value: hasCodeowners ? "Present" : "Not Found" },
-      { label: "SECURITY.md", value: hasSecurityMd ? "Present" : "Not Found" },
-    ],
-    capturedAt,
-    rawSnapshotSha256: sha256HexBuf(gitRaw),
-  });
-
-  // 2. SCM Provider API Controls (GitHub / GitLab / Bitbucket / Azure DevOps)
-  const ghToken = (env.SEC23_GITHUB_READONLY_TOKEN ?? env.GITHUB_TOKEN ?? "").trim();
-  if (options.scmProvider === "github" && ghToken && options.repository.includes("/")) {
-    const repoPath = options.repository.replace(/^github\.com\//i, "");
-    const [owner] = repoPath.split("/");
-    const ghHeaders = {
-      Accept: "application/vnd.github+json",
-      Authorization: `Bearer ${ghToken}`,
-      "User-Agent": "23sec-runner/1.0",
-    };
-
-    const branchName = (env.GITHUB_REF_NAME ?? "main").trim() || "main";
-    const protRes = await fetchJsonReadOnly(
-      `https://api.github.com/repos/${repoPath}/branches/${encodeURIComponent(branchName)}/protection`,
-      ghHeaders,
-      fetchImpl,
+    const gitRaw = JSON.stringify(
+      {
+        scmProvider: options.scmProvider,
+        repository: options.repository,
+        commitSha: options.commitSha,
+        treeSha: options.treeSha,
+        sampleSize: commits.length,
+        signedCommits: signedCount,
+        separatedAuthorCommitter: separatedCommitterCount,
+        hasCodeowners,
+        hasSecurityMd,
+      },
+      null,
+      2,
     );
-    rawTranscripts.push({ name: "raw/github-branch-protection.json", content: protRes.rawText });
-    const prot = (protRes.data ?? {}) as {
-      required_pull_request_reviews?: { required_approving_review_count?: number; dismiss_stale_reviews?: boolean };
-      enforce_admins?: { enabled?: boolean };
-      allow_force_pushes?: { enabled?: boolean };
-    };
-    const minApprovals = prot.required_pull_request_reviews?.required_approving_review_count ?? 0;
-    const forcePushBlocked = prot.allow_force_pushes?.enabled !== true;
+    rawTranscripts.push({ name: "raw/git-sdlc.json", content: gitRaw });
+
     controls.push({
-      id: "CC8.1-BRANCH",
+      id: "CC8.1-GIT",
       framework: "soc2-type2",
       domain: "SDLC & Change Management",
-      title: `GitHub Branch Protection (${branchName})`,
-      status: protRes.ok && minApprovals >= 1 && forcePushBlocked ? "pass" : protRes.ok ? "warn" : "info",
-      sourceHost: "api.github.com",
-      sourceEndpoint: `/repos/${repoPath}/branches/${branchName}/protection`,
-      caTrust: "public-ca",
-      summary: protRes.ok
-        ? `Branch protection active: min approvals=${minApprovals}, force pushes ${forcePushBlocked ? "blocked" : "allowed"}, enforce admins=${Boolean(prot.enforce_admins?.enabled)}.`
-        : `Branch protection endpoint returned HTTP ${protRes.status} (configure read-only Administration scope for full capture).`,
+      title: "Git Commit Provenance & Code Ownership Controls",
+      status: hasCodeowners || signedCount > 0 ? "pass" : "warn",
+      sourceHost: options.scmProvider === "github" ? "github.com" : options.scmProvider,
+      sourceEndpoint: `git://${options.repository}@${options.commitSha.slice(0, 12)}`,
+      caTrust: "local-git",
+      summary: `Sampled ${commits.length} commits (${signedCount} cryptographically signed; ${separatedCommitterCount} author≠committer; CODEOWNERS=${hasCodeowners ? "present" : "missing"}).`,
       details: [
-        { label: "Min Approvals", value: String(minApprovals) },
-        { label: "Force Push", value: forcePushBlocked ? "Blocked" : "Allowed" },
-        { label: "Enforce Admins", value: String(Boolean(prot.enforce_admins?.enabled)) },
+        { label: "Sampled Commits", value: String(commits.length) },
+        { label: "Signed Commits", value: `${signedCount}/${commits.length}` },
+        { label: "CODEOWNERS", value: hasCodeowners ? "Present" : "Not Found" },
+        { label: "SECURITY.md", value: hasSecurityMd ? "Present" : "Not Found" },
       ],
       capturedAt,
-      rawSnapshotSha256: sha256HexBuf(protRes.rawText),
+      rawSnapshotSha256: sha256HexBuf(gitRaw),
     });
 
-    if (owner) {
-      const orgRes = await fetchJsonReadOnly(`https://api.github.com/orgs/${owner}`, ghHeaders, fetchImpl);
-      if (orgRes.ok) {
-        rawTranscripts.push({ name: "raw/github-org-access.json", content: orgRes.rawText });
-        const orgData = orgRes.data as { two_factor_requirement_enabled?: boolean; default_repository_permission?: string };
-        const mfaEnforced = orgData.two_factor_requirement_enabled === true;
-        controls.push({
-          id: "CC6.1-GH-MFA",
-          framework: "soc2-type2",
-          domain: "Access & Identity Controls",
-          title: "GitHub Organization 2FA & Base Permissions",
-          status: mfaEnforced ? "pass" : "fail",
-          sourceHost: "api.github.com",
-          sourceEndpoint: `/orgs/${owner}`,
-          caTrust: "public-ca",
-          summary: `Org 2FA enforcement: ${mfaEnforced ? "REQUIRED" : "NOT ENFORCED"} · Default repo permission: ${orgData.default_repository_permission ?? "unknown"}.`,
-          details: [
-            { label: "2FA Required", value: mfaEnforced ? "Yes" : "No" },
-            { label: "Default Permission", value: orgData.default_repository_permission ?? "unknown" },
-          ],
-          capturedAt,
-          rawSnapshotSha256: sha256HexBuf(orgRes.rawText),
-        });
+    // 2. SCM Provider API Controls (GitHub / GitLab / Bitbucket / Azure DevOps)
+    const ghToken = (env.SEC23_GITHUB_READONLY_TOKEN ?? env.GITHUB_TOKEN ?? "").trim();
+    if (options.scmProvider === "github" && ghToken && options.repository.includes("/")) {
+      const repoPath = options.repository.replace(/^github\.com\//i, "");
+      const encodedRepoPath = encodeUrlPathSegments(repoPath, "GitHub repository path");
+      const [owner] = repoPath.split("/");
+      const ghHeaders = {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${ghToken}`,
+        "User-Agent": "23sec-runner/1.0",
+      };
+
+      const branchName = (env.GITHUB_REF_NAME ?? "main").trim() || "main";
+      const protRes = await fetchJsonReadOnly(
+        `https://api.github.com/repos/${encodedRepoPath}/branches/${encodeURIComponent(branchName)}/protection`,
+        ghHeaders,
+        fetchImpl,
+      );
+      rawTranscripts.push({ name: "raw/github-branch-protection.json", content: protRes.rawText });
+      const prot = (protRes.data ?? {}) as {
+        required_pull_request_reviews?: { required_approving_review_count?: number; dismiss_stale_reviews?: boolean };
+        enforce_admins?: { enabled?: boolean };
+        allow_force_pushes?: { enabled?: boolean };
+      };
+      const minApprovals = prot.required_pull_request_reviews?.required_approving_review_count ?? 0;
+      const forcePushBlocked = prot.allow_force_pushes?.enabled !== true;
+      controls.push({
+        id: "CC8.1-BRANCH",
+        framework: "soc2-type2",
+        domain: "SDLC & Change Management",
+        title: `GitHub Branch Protection (${branchName})`,
+        status: protRes.ok && minApprovals >= 1 && forcePushBlocked ? "pass" : protRes.ok ? "warn" : "info",
+        sourceHost: "api.github.com",
+        sourceEndpoint: `/repos/${encodedRepoPath}/branches/${encodeURIComponent(branchName)}/protection`,
+        caTrust: "public-ca",
+        summary: protRes.ok
+          ? `Branch protection active: min approvals=${minApprovals}, force pushes ${forcePushBlocked ? "blocked" : "allowed"}, enforce admins=${Boolean(prot.enforce_admins?.enabled)}.`
+          : `Branch protection endpoint returned HTTP ${protRes.status} (configure read-only Administration scope for full capture).`,
+        details: [
+          { label: "Min Approvals", value: String(minApprovals) },
+          { label: "Force Push", value: forcePushBlocked ? "Blocked" : "Allowed" },
+          { label: "Enforce Admins", value: String(Boolean(prot.enforce_admins?.enabled)) },
+        ],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(protRes.rawText),
+      });
+
+      if (owner) {
+        const encodedOwner = encodeURIComponent(owner);
+        const orgRes = await fetchJsonReadOnly(`https://api.github.com/orgs/${encodedOwner}`, ghHeaders, fetchImpl);
+        if (orgRes.ok) {
+          rawTranscripts.push({ name: "raw/github-org-access.json", content: orgRes.rawText });
+          const orgData = orgRes.data as { two_factor_requirement_enabled?: boolean; default_repository_permission?: string };
+          const mfaEnforced = orgData.two_factor_requirement_enabled === true;
+          controls.push({
+            id: "CC6.1-GH-MFA",
+            framework: "soc2-type2",
+            domain: "Access & Identity Controls",
+            title: "GitHub Organization 2FA & Base Permissions",
+            status: mfaEnforced ? "pass" : "fail",
+            sourceHost: "api.github.com",
+            sourceEndpoint: `/orgs/${encodedOwner}`,
+            caTrust: "public-ca",
+            summary: `Org 2FA enforcement: ${mfaEnforced ? "REQUIRED" : "NOT ENFORCED"} · Default repo permission: ${orgData.default_repository_permission ?? "unknown"}.`,
+            details: [
+              { label: "2FA Required", value: mfaEnforced ? "Yes" : "No" },
+              { label: "Default Permission", value: orgData.default_repository_permission ?? "unknown" },
+            ],
+            capturedAt,
+            rawSnapshotSha256: sha256HexBuf(orgRes.rawText),
+          });
+        }
       }
     }
-  }
 
-  // GitLab API branch protection
-  const glToken = (env.SEC23_GITLAB_READONLY_TOKEN ?? "").trim();
-  const glApiBase = (env.CI_API_V4_URL ?? "https://gitlab.com/api/v4").replace(/\/+$/, "");
-  const glProjectId = (env.CI_PROJECT_ID ?? "").trim();
-  if (options.scmProvider === "gitlab" && glToken && glProjectId) {
-    const glUrl = `${glApiBase}/projects/${encodeURIComponent(glProjectId)}/protected_branches`;
-    const glRes = await fetchJsonReadOnly(glUrl, { "PRIVATE-TOKEN": glToken }, fetchImpl);
-    rawTranscripts.push({ name: "raw/gitlab-protected-branches.json", content: glRes.rawText });
-    const list = Array.isArray(glRes.data) ? glRes.data : [];
-    const glHost = new URL(glApiBase).hostname;
-    controls.push({
-      id: "CC8.1-GITLAB",
-      framework: "soc2-type2",
-      domain: "SDLC & Change Management",
-      title: "GitLab Protected Branches & Merge Controls",
-      status: glRes.ok && list.length > 0 ? "pass" : "warn",
-      sourceHost: glHost,
-      sourceEndpoint: `/projects/${glProjectId}/protected_branches`,
-      caTrust: glHost === "gitlab.com" ? "public-ca" : "private-ca",
-      summary: glRes.ok
-        ? `${list.length} protected branch rule(s) active on GitLab project ${glProjectId}.`
-        : `GitLab API returned HTTP ${glRes.status}.`,
-      details: [{ label: "Protected Rules", value: String(list.length) }],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(glRes.rawText),
-    });
-  }
+    // GitLab API branch protection
+    const glToken = (env.SEC23_GITLAB_READONLY_TOKEN ?? "").trim();
+    const glProjectId = (env.CI_PROJECT_ID ?? "").trim();
+    if (options.scmProvider === "gitlab" && glToken && glProjectId) {
+      const rawGlApiBase = (env.CI_API_V4_URL ?? "https://gitlab.com/api/v4").trim();
+      const glBaseParsed = assertSafeHttpsEndpointUrl(rawGlApiBase, "CI_API_V4_URL");
+      const glApiBase = glBaseParsed.toString().replace(/\/+$/, "");
+      const glUrl = `${glApiBase}/projects/${encodeURIComponent(glProjectId)}/protected_branches`;
+      const glRes = await fetchJsonReadOnly(glUrl, { "PRIVATE-TOKEN": glToken }, fetchImpl);
+      rawTranscripts.push({ name: "raw/gitlab-protected-branches.json", content: glRes.rawText });
+      const list = Array.isArray(glRes.data) ? glRes.data : [];
+      const glHost = glBaseParsed.hostname;
+      controls.push({
+        id: "CC8.1-GITLAB",
+        framework: "soc2-type2",
+        domain: "SDLC & Change Management",
+        title: "GitLab Protected Branches & Merge Controls",
+        status: glRes.ok && list.length > 0 ? "pass" : "warn",
+        sourceHost: glHost,
+        sourceEndpoint: `/projects/${encodeURIComponent(glProjectId)}/protected_branches`,
+        caTrust: glHost === "gitlab.com" ? "public-ca" : "private-ca",
+        summary: glRes.ok
+          ? `${list.length} protected branch rule(s) active on GitLab project ${glProjectId}.`
+          : `GitLab API returned HTTP ${glRes.status}.`,
+        details: [{ label: "Protected Rules", value: String(list.length) }],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(glRes.rawText),
+      });
+    }
 
-  // Bitbucket Cloud API branch restrictions
-  const bbToken = (env.SEC23_BITBUCKET_READONLY_TOKEN ?? "").trim();
-  if (options.scmProvider === "bitbucket" && bbToken) {
-    const bbPath = options.repository.replace(/^bitbucket\.org\//i, "");
-    const bbUrl = `https://api.bitbucket.org/2.0/repositories/${bbPath}/branch-restrictions`;
-    const bbRes = await fetchJsonReadOnly(bbUrl, { Authorization: `Bearer ${bbToken}` }, fetchImpl);
-    rawTranscripts.push({ name: "raw/bitbucket-branch-restrictions.json", content: bbRes.rawText });
-    const values = Array.isArray((bbRes.data as { values?: unknown[] } | undefined)?.values)
-      ? ((bbRes.data as { values: unknown[] }).values)
-      : [];
-    controls.push({
-      id: "CC8.1-BITBUCKET",
-      framework: "soc2-type2",
-      domain: "SDLC & Change Management",
-      title: "Bitbucket Branch Restrictions & PR Checks",
-      status: bbRes.ok && values.length > 0 ? "pass" : "warn",
-      sourceHost: "api.bitbucket.org",
-      sourceEndpoint: `/2.0/repositories/${bbPath}/branch-restrictions`,
-      caTrust: "public-ca",
-      summary: bbRes.ok
-        ? `${values.length} branch restriction rule(s) active on ${bbPath}.`
-        : `Bitbucket API returned HTTP ${bbRes.status}.`,
-      details: [{ label: "Restriction Rules", value: String(values.length) }],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(bbRes.rawText),
-    });
-  }
+    // Bitbucket Cloud API branch restrictions
+    const bbToken = (env.SEC23_BITBUCKET_READONLY_TOKEN ?? "").trim();
+    if (options.scmProvider === "bitbucket" && bbToken) {
+      const bbPath = options.repository.replace(/^bitbucket\.org\//i, "");
+      const encodedBbPath = encodeUrlPathSegments(bbPath, "Bitbucket repository path");
+      const bbUrl = `https://api.bitbucket.org/2.0/repositories/${encodedBbPath}/branch-restrictions`;
+      const bbRes = await fetchJsonReadOnly(bbUrl, { Authorization: `Bearer ${bbToken}` }, fetchImpl);
+      rawTranscripts.push({ name: "raw/bitbucket-branch-restrictions.json", content: bbRes.rawText });
+      const values = Array.isArray((bbRes.data as { values?: unknown[] } | undefined)?.values)
+        ? ((bbRes.data as { values: unknown[] }).values)
+        : [];
+      controls.push({
+        id: "CC8.1-BITBUCKET",
+        framework: "soc2-type2",
+        domain: "SDLC & Change Management",
+        title: "Bitbucket Branch Restrictions & PR Checks",
+        status: bbRes.ok && values.length > 0 ? "pass" : "warn",
+        sourceHost: "api.bitbucket.org",
+        sourceEndpoint: `/2.0/repositories/${encodedBbPath}/branch-restrictions`,
+        caTrust: "public-ca",
+        summary: bbRes.ok
+          ? `${values.length} branch restriction rule(s) active on ${bbPath}.`
+          : `Bitbucket API returned HTTP ${bbRes.status}.`,
+        details: [{ label: "Restriction Rules", value: String(values.length) }],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(bbRes.rawText),
+      });
+    }
 
-  // Azure DevOps branch policy configurations
-  const adoToken = (env.SEC23_AZURE_DEVOPS_READONLY_TOKEN ?? "").trim();
-  const adoOrgProject = (env.SEC23_AZURE_DEVOPS_PROJECT_URL ?? "").trim().replace(/\/+$/, "");
-  if (options.scmProvider === "azure_devops" && adoToken && adoOrgProject) {
-    const adoUrl = `${adoOrgProject}/_apis/policy/configurations?api-version=7.1`;
-    const adoAuth = `Basic ${Buffer.from(`:${adoToken}`).toString("base64")}`;
-    const adoRes = await fetchJsonReadOnly(adoUrl, { Authorization: adoAuth }, fetchImpl);
-    rawTranscripts.push({ name: "raw/azure-devops-policies.json", content: adoRes.rawText });
-    const count = Number((adoRes.data as { count?: number } | undefined)?.count ?? 0);
-    controls.push({
-      id: "CC8.1-ADO",
-      framework: "soc2-type2",
-      domain: "SDLC & Change Management",
-      title: "Azure DevOps Branch Policy Configurations",
-      status: adoRes.ok && count > 0 ? "pass" : "warn",
-      sourceHost: new URL(adoUrl).hostname,
-      sourceEndpoint: "/_apis/policy/configurations",
-      caTrust: "public-ca",
-      summary: adoRes.ok
-        ? `${count} active Azure DevOps branch policy configuration(s) captured.`
-        : `Azure DevOps API returned HTTP ${adoRes.status}.`,
-      details: [{ label: "Policy Count", value: String(count) }],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(adoRes.rawText),
-    });
-  }
+    // Azure DevOps branch policy configurations
+    const adoToken = (env.SEC23_AZURE_DEVOPS_READONLY_TOKEN ?? "").trim();
+    const rawAdoOrgProject = (env.SEC23_AZURE_DEVOPS_PROJECT_URL ?? "").trim();
+    if (options.scmProvider === "azure_devops" && adoToken && rawAdoOrgProject) {
+      const adoParsed = assertSafeHttpsEndpointUrl(rawAdoOrgProject, "SEC23_AZURE_DEVOPS_PROJECT_URL");
+      const adoOrgProject = adoParsed.toString().replace(/\/+$/, "");
+      const adoUrl = `${adoOrgProject}/_apis/policy/configurations?api-version=7.1`;
+      const adoAuth = `Basic ${Buffer.from(`:${adoToken}`).toString("base64")}`;
+      const adoRes = await fetchJsonReadOnly(adoUrl, { Authorization: adoAuth }, fetchImpl);
+      rawTranscripts.push({ name: "raw/azure-devops-policies.json", content: adoRes.rawText });
+      const count = Number((adoRes.data as { count?: number } | undefined)?.count ?? 0);
+      controls.push({
+        id: "CC8.1-ADO",
+        framework: "soc2-type2",
+        domain: "SDLC & Change Management",
+        title: "Azure DevOps Branch Policy Configurations",
+        status: adoRes.ok && count > 0 ? "pass" : "warn",
+        sourceHost: adoParsed.hostname,
+        sourceEndpoint: "/_apis/policy/configurations",
+        caTrust: "public-ca",
+        summary: adoRes.ok
+          ? `${count} active Azure DevOps branch policy configuration(s) captured.`
+          : `Azure DevOps API returned HTTP ${adoRes.status}.`,
+        details: [{ label: "Policy Count", value: String(count) }],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(adoRes.rawText),
+      });
+    }
 
-  // 3. Optional External Identity & Cloud Access Control Connectors (CC6 / CC7 — provider-agnostic)
-  const oktaDomain = (env.SEC23_OKTA_DOMAIN ?? "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  const oktaToken = (env.SEC23_OKTA_READONLY_TOKEN ?? "").trim();
-  if (oktaDomain && oktaToken) {
-    const oktaUrl = `https://${oktaDomain}/api/v1/policies?type=MFA_ENROLL`;
-    const oktaRes = await fetchJsonReadOnly(
-      oktaUrl,
-      { Authorization: `SSWS ${oktaToken}`, Accept: "application/json" },
-      fetchImpl,
-    );
-    rawTranscripts.push({ name: "raw/okta-mfa-policies.json", content: oktaRes.rawText });
-    const policies = Array.isArray(oktaRes.data) ? oktaRes.data : [];
-    const activePolicies = policies.filter((p) => (p as { status?: string }).status === "ACTIVE").length;
-    controls.push({
-      id: "CC6.1-OKTA",
-      framework: "soc2-type2",
-      domain: "Access & Identity Controls",
-      title: "Okta MFA Enrollment Policy Verification",
-      status: oktaRes.ok && activePolicies > 0 ? "pass" : "fail",
-      sourceHost: oktaDomain,
-      sourceEndpoint: "/api/v1/policies?type=MFA_ENROLL",
-      caTrust: "public-ca",
-      summary: oktaRes.ok
-        ? `${activePolicies} active MFA enrollment policy/policies verified in Okta.`
-        : `Okta API returned HTTP ${oktaRes.status}.`,
-      details: [
-        { label: "Active MFA Policies", value: String(activePolicies) },
-        { label: "Total Policies", value: String(policies.length) },
-      ],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(oktaRes.rawText),
-    });
-  }
+    // 3. Optional External Identity & Cloud Access Control Connectors (CC6 / CC7 — provider-agnostic)
+    const rawOktaDomain = (env.SEC23_OKTA_DOMAIN ?? "").trim();
+    const oktaToken = (env.SEC23_OKTA_READONLY_TOKEN ?? "").trim();
+    if (rawOktaDomain && oktaToken) {
+      const oktaDomain = resolveOktaHostname(rawOktaDomain);
+      const oktaUrl = `https://${oktaDomain}/api/v1/policies?type=MFA_ENROLL`;
+      const oktaRes = await fetchJsonReadOnly(
+        oktaUrl,
+        { Authorization: `SSWS ${oktaToken}`, Accept: "application/json" },
+        fetchImpl,
+      );
+      rawTranscripts.push({ name: "raw/okta-mfa-policies.json", content: oktaRes.rawText });
+      const policies = Array.isArray(oktaRes.data) ? oktaRes.data : [];
+      const activePolicies = policies.filter((p) => (p as { status?: string }).status === "ACTIVE").length;
+      controls.push({
+        id: "CC6.1-OKTA",
+        framework: "soc2-type2",
+        domain: "Access & Identity Controls",
+        title: "Okta MFA Enrollment Policy Verification",
+        status: oktaRes.ok && activePolicies > 0 ? "pass" : "fail",
+        sourceHost: oktaDomain,
+        sourceEndpoint: "/api/v1/policies?type=MFA_ENROLL",
+        caTrust: "public-ca",
+        summary: oktaRes.ok
+          ? `${activePolicies} active MFA enrollment policy/policies verified in Okta.`
+          : `Okta API returned HTTP ${oktaRes.status}.`,
+        details: [
+          { label: "Active MFA Policies", value: String(activePolicies) },
+          { label: "Total Policies", value: String(policies.length) },
+        ],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(oktaRes.rawText),
+      });
+    }
 
-  const entraToken = (env.SEC23_ENTRA_READONLY_TOKEN ?? "").trim();
-  if (entraToken) {
-    const entraUrl = "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies";
-    const entraRes = await fetchJsonReadOnly(
-      entraUrl,
-      { Authorization: `Bearer ${entraToken}`, Accept: "application/json" },
-      fetchImpl,
-    );
-    rawTranscripts.push({ name: "raw/entra-conditional-access.json", content: entraRes.rawText });
-    const caPolicies = Array.isArray((entraRes.data as { value?: unknown[] } | undefined)?.value)
-      ? ((entraRes.data as { value: unknown[] }).value)
-      : [];
-    const enabledCount = caPolicies.filter((p) => (p as { state?: string }).state === "enabled").length;
-    controls.push({
-      id: "CC6.1-ENTRA",
-      framework: "soc2-type2",
-      domain: "Access & Identity Controls",
-      title: "Microsoft Entra ID Conditional Access Policies",
-      status: entraRes.ok && enabledCount > 0 ? "pass" : "warn",
-      sourceHost: "graph.microsoft.com",
-      sourceEndpoint: "/v1.0/identity/conditionalAccess/policies",
-      caTrust: "public-ca",
-      summary: entraRes.ok
-        ? `${enabledCount}/${caPolicies.length} Conditional Access policy/policies enabled in Entra ID.`
-        : `Microsoft Graph returned HTTP ${entraRes.status}.`,
-      details: [
-        { label: "Enabled Policies", value: String(enabledCount) },
-        { label: "Total Policies", value: String(caPolicies.length) },
-      ],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(entraRes.rawText),
-    });
-  }
+    const entraToken = (env.SEC23_ENTRA_READONLY_TOKEN ?? "").trim();
+    if (entraToken) {
+      const entraUrl = "https://graph.microsoft.com/v1.0/identity/conditionalAccess/policies";
+      const entraRes = await fetchJsonReadOnly(
+        entraUrl,
+        { Authorization: `Bearer ${entraToken}`, Accept: "application/json" },
+        fetchImpl,
+      );
+      rawTranscripts.push({ name: "raw/entra-conditional-access.json", content: entraRes.rawText });
+      const caPolicies = Array.isArray((entraRes.data as { value?: unknown[] } | undefined)?.value)
+        ? ((entraRes.data as { value: unknown[] }).value)
+        : [];
+      const enabledCount = caPolicies.filter((p) => (p as { state?: string }).state === "enabled").length;
+      controls.push({
+        id: "CC6.1-ENTRA",
+        framework: "soc2-type2",
+        domain: "Access & Identity Controls",
+        title: "Microsoft Entra ID Conditional Access Policies",
+        status: entraRes.ok && enabledCount > 0 ? "pass" : "warn",
+        sourceHost: "graph.microsoft.com",
+        sourceEndpoint: "/v1.0/identity/conditionalAccess/policies",
+        caTrust: "public-ca",
+        summary: entraRes.ok
+          ? `${enabledCount}/${caPolicies.length} Conditional Access policy/policies enabled in Entra ID.`
+          : `Microsoft Graph returned HTTP ${entraRes.status}.`,
+        details: [
+          { label: "Enabled Policies", value: String(enabledCount) },
+          { label: "Total Policies", value: String(caPolicies.length) },
+        ],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(entraRes.rawText),
+      });
+    }
 
-  const cfToken = (env.SEC23_CF_READONLY_TOKEN ?? "").trim();
-  const cfAccountId = (env.SEC23_CF_ACCOUNT_ID ?? "").trim();
-  if (cfToken && cfAccountId) {
-    const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}`;
-    const cfRes = await fetchJsonReadOnly(
-      cfUrl,
-      { Authorization: `Bearer ${cfToken}`, Accept: "application/json" },
-      fetchImpl,
-    );
-    rawTranscripts.push({ name: "raw/cloudflare-account-security.json", content: cfRes.rawText });
-    const enforceTwoFactor = Boolean(
-      (cfRes.data as { result?: { settings?: { enforce_twofactor?: boolean } } } | undefined)?.result?.settings
-        ?.enforce_twofactor,
-    );
-    controls.push({
-      id: "CC6.1-CLOUDFLARE",
-      framework: "soc2-type2",
-      domain: "Access & Identity Controls",
-      title: "Cloudflare Account 2FA Enforcement",
-      status: cfRes.ok && enforceTwoFactor ? "pass" : "fail",
-      sourceHost: "api.cloudflare.com",
-      sourceEndpoint: `/client/v4/accounts/${cfAccountId}`,
-      caTrust: "public-ca",
-      summary: cfRes.ok
-        ? `Cloudflare account 2FA enforcement: ${enforceTwoFactor ? "ENABLED" : "DISABLED"}.`
-        : `Cloudflare API returned HTTP ${cfRes.status}.`,
-      details: [{ label: "Enforce 2FA", value: enforceTwoFactor ? "Yes" : "No" }],
-      capturedAt,
-      rawSnapshotSha256: sha256HexBuf(cfRes.rawText),
-    });
-  }
+    const cfToken = (env.SEC23_CF_READONLY_TOKEN ?? "").trim();
+    const cfAccountId = (env.SEC23_CF_ACCOUNT_ID ?? "").trim();
+    if (cfToken && cfAccountId) {
+      const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(cfAccountId)}`;
+      const cfRes = await fetchJsonReadOnly(
+        cfUrl,
+        { Authorization: `Bearer ${cfToken}`, Accept: "application/json" },
+        fetchImpl,
+      );
+      rawTranscripts.push({ name: "raw/cloudflare-account-security.json", content: cfRes.rawText });
+      const enforceTwoFactor = Boolean(
+        (cfRes.data as { result?: { settings?: { enforce_twofactor?: boolean } } } | undefined)?.result?.settings
+          ?.enforce_twofactor,
+      );
+      controls.push({
+        id: "CC6.1-CLOUDFLARE",
+        framework: "soc2-type2",
+        domain: "Access & Identity Controls",
+        title: "Cloudflare Account 2FA Enforcement",
+        status: cfRes.ok && enforceTwoFactor ? "pass" : "fail",
+        sourceHost: "api.cloudflare.com",
+        sourceEndpoint: `/client/v4/accounts/${encodeURIComponent(cfAccountId)}`,
+        caTrust: "public-ca",
+        summary: cfRes.ok
+          ? `Cloudflare account 2FA enforcement: ${enforceTwoFactor ? "ENABLED" : "DISABLED"}.`
+          : `Cloudflare API returned HTTP ${cfRes.status}.`,
+        details: [{ label: "Enforce 2FA", value: enforceTwoFactor ? "Yes" : "No" }],
+        capturedAt,
+        rawSnapshotSha256: sha256HexBuf(cfRes.rawText),
+      });
+    }
   } // end if (includeControlScreenshots)
 
   // Group controls by domain and render deterministic auditor-ready SVG screenshots
@@ -651,8 +718,7 @@ export async function collectComplianceEvidence(
   }
 
   for (const extra of options.extraFiles ?? []) {
-    const safePath = extra.path.replace(/^\/+/, "").replace(/\.\./g, "_");
-    if (!safePath) continue;
+    const safePath = assertSafeVaultRelativePath(extra.path.replace(/^\/+/, ""));
     const buf = Buffer.isBuffer(extra.content) ? extra.content : Buffer.from(extra.content, "utf8");
     files.push({
       path: safePath,
@@ -660,6 +726,30 @@ export async function collectComplianceEvidence(
       sha256: sha256HexBuf(buf),
       bytes: buf.byteLength,
       contentBase64: buf.toString("base64"),
+    });
+  }
+
+  // Include auditor-packet.html BEFORE computing fileIndex & bundleSha256 so every extracted file is cryptographically attested
+  if (svgFilenames.length > 0) {
+    const packetHtml = Buffer.from(
+      renderAuditorPacketHtml(
+        {
+          companySlug: options.companySlug,
+          repository: options.repository,
+          commitSha: options.commitSha,
+          treeSha: options.treeSha,
+          capturedAt,
+        },
+        svgFilenames,
+      ),
+      "utf8",
+    );
+    files.push({
+      path: "auditor-packet.html",
+      contentType: "text/html",
+      sha256: sha256HexBuf(packetHtml),
+      bytes: packetHtml.byteLength,
+      contentBase64: packetHtml.toString("base64"),
     });
   }
 
@@ -701,23 +791,12 @@ export async function collectComplianceEvidence(
     bundleSha256,
   };
 
-  if (svgFilenames.length > 0) {
-    const packetHtml = Buffer.from(renderAuditorPacketHtml(manifest, svgFilenames), "utf8");
-    files.push({
-      path: "auditor-packet.html",
-      contentType: "text/html",
-      sha256: sha256HexBuf(packetHtml),
-      bytes: packetHtml.byteLength,
-      contentBase64: packetHtml.toString("base64"),
-    });
-  }
-
   return { manifest, files };
 }
 
 /**
  * Crypto-seals an evidence vault payload using NIST FIPS 203 ML-KEM-768 + AES-256-GCM
- * (or AES-256-GCM with scrypt passphrase) so zero PII or raw screenshots ever appear
+ * (or AES-256-GCM with OWASP-aligned scrypt passphrase) so zero PII or raw screenshots ever appear
  * in plaintext inside Git branches, S3/R2/GCS buckets, or CI storage.
  */
 export function sealEvidenceVault(
@@ -753,7 +832,7 @@ export function sealEvidenceVault(
 
   if (options.passphrase && options.passphrase.trim().length > 0 && !options.publicKeyB64url) {
     const salt = randomBytes(16);
-    const key = scryptSync(options.passphrase.trim(), salt, 32);
+    const key = scryptSync(options.passphrase.trim(), salt, 32, SCRYPT_HARDENED_PARAMS);
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", key, iv);
     cipher.setAAD(aad);
@@ -762,8 +841,13 @@ export function sealEvidenceVault(
     return {
       envelope: {
         ...baseFields,
-        encryptionAlg: "AES-256-GCM-PBKDF2",
+        encryptionAlg: "AES-256-GCM-SCRYPT",
         kdfSaltB64url: toBase64Url(salt),
+        kdfParams: {
+          N: SCRYPT_HARDENED_PARAMS.N,
+          r: SCRYPT_HARDENED_PARAMS.r,
+          p: SCRYPT_HARDENED_PARAMS.p,
+        },
         ivB64url: toBase64Url(iv),
         authTagB64url: toBase64Url(authTag),
         ciphertextB64url: toBase64Url(ciphertext),
@@ -827,6 +911,8 @@ export function openEvidenceVault(
     secretKeyB64url?: string;
     passphrase?: string;
     expectedBundleSha256?: string;
+    /** Must be set to `true` explicitly to allow opening unencrypted (`encryptionAlg === "NONE"`) envelopes. */
+    allowUnencrypted?: boolean;
   } = {},
 ): { valid: boolean; payload: EvidenceVaultPayload; errors: string[] } {
   const errors: string[] = [];
@@ -840,11 +926,16 @@ export function openEvidenceVault(
   const aad = Buffer.from(envelope.bundleSha256, "utf8");
 
   if (envelope.encryptionAlg === "NONE") {
+    if (options.allowUnencrypted !== true) {
+      throw new Error(
+        'Refusing to open unencrypted evidence vault (encryptionAlg: "NONE") without explicit { allowUnencrypted: true } opt-in.',
+      );
+    }
     if (!envelope.plaintextPayload) {
       throw new Error("Unencrypted evidence envelope missing plaintextPayload.");
     }
     payload = envelope.plaintextPayload;
-  } else if (envelope.encryptionAlg === "AES-256-GCM-PBKDF2") {
+  } else if (envelope.encryptionAlg === "AES-256-GCM-SCRYPT" || envelope.encryptionAlg === "AES-256-GCM-PBKDF2") {
     if (!options.passphrase) {
       throw new Error("Evidence vault requires --evidence-passphrase to decrypt.");
     }
@@ -852,13 +943,18 @@ export function openEvidenceVault(
     const iv = fromBase64Url(envelope.ivB64url ?? "");
     const authTag = fromBase64Url(envelope.authTagB64url ?? "");
     const ciphertext = fromBase64Url(envelope.ciphertextB64url ?? "");
-    const key = scryptSync(options.passphrase.trim(), salt, 32);
+    const kdfOpts = envelope.kdfParams
+      ? validateScryptKdfParams(envelope.kdfParams)
+      : envelope.encryptionAlg === "AES-256-GCM-PBKDF2"
+        ? LEGACY_SCRYPT_PARAMS
+        : SCRYPT_HARDENED_PARAMS;
+    const key = scryptSync(options.passphrase.trim(), salt, 32, kdfOpts);
     const decipher = createDecipheriv("aes-256-gcm", key, iv);
     decipher.setAAD(aad);
     decipher.setAuthTag(authTag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     payload = JSON.parse(plaintext.toString("utf8")) as EvidenceVaultPayload;
-  } else {
+  } else if (envelope.encryptionAlg === "ML-KEM-768-AES-256-GCM") {
     if (!options.secretKeyB64url) {
       throw new Error("Post-quantum ML-KEM-768 evidence vault requires --evidence-key to decrypt.");
     }
@@ -874,11 +970,40 @@ export function openEvidenceVault(
     decipher.setAuthTag(authTag);
     const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
     payload = JSON.parse(plaintext.toString("utf8")) as EvidenceVaultPayload;
+  } else {
+    throw new Error(`Unsupported evidence vault encryptionAlg: "${String(envelope.encryptionAlg)}".`);
   }
 
-  // Re-verify every file digest and canonical manifest bundleSha256
-  const fileByPath = new Map(payload.files.map((f) => [f.path, f]));
+  // Enforce strict 1-to-1 equality between payload.files and payload.manifest.files (no duplicates, missing, or unlisted extra files)
+  const fileByPath = new Map<string, EvidenceArtifactFile>();
+  for (const file of payload.files) {
+    try {
+      assertSafeVaultRelativePath(file.path);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
+    if (fileByPath.has(file.path)) {
+      errors.push(`Duplicate evidence file path "${file.path}" in vault payload.`);
+      continue;
+    }
+    fileByPath.set(file.path, file);
+  }
+
+  const manifestPaths = new Set<string>();
   for (const entry of payload.manifest.files) {
+    try {
+      assertSafeVaultRelativePath(entry.path);
+    } catch (err) {
+      errors.push(err instanceof Error ? err.message : String(err));
+      continue;
+    }
+    if (manifestPaths.has(entry.path)) {
+      errors.push(`Duplicate evidence file path "${entry.path}" in manifest.`);
+      continue;
+    }
+    manifestPaths.add(entry.path);
+
     const file = fileByPath.get(entry.path);
     if (!file) {
       errors.push(`Missing evidence file "${entry.path}" declared in manifest.`);
@@ -886,8 +1011,17 @@ export function openEvidenceVault(
     }
     const actualBytes = Buffer.from(file.contentBase64, "base64");
     const actualHash = sha256HexBuf(actualBytes);
+    if (actualBytes.byteLength !== entry.bytes) {
+      errors.push(`Size mismatch for evidence file "${entry.path}" (expected ${entry.bytes} bytes, got ${actualBytes.byteLength}).`);
+    }
     if (actualHash !== entry.sha256) {
       errors.push(`Tampered evidence file "${entry.path}" (expected ${entry.sha256}, computed ${actualHash}).`);
+    }
+  }
+
+  for (const filePath of fileByPath.keys()) {
+    if (!manifestPaths.has(filePath)) {
+      errors.push(`Unlisted extra evidence file "${filePath}" present in vault payload but absent from manifest.`);
     }
   }
 
@@ -911,6 +1045,25 @@ export function openEvidenceVault(
   }
 
   return { valid: errors.length === 0, payload, errors };
+}
+
+/**
+ * Safely extracts an opened evidence vault payload under `outDir`, strictly blocking path traversal.
+ */
+export function extractEvidenceVaultToDirectory(outDir: string, payload: EvidenceVaultPayload): string[] {
+  const writtenFiles: string[] = [];
+  mkdirSync(outDir, { recursive: true });
+  const manifestDest = resolveSafeVaultExtractPath(outDir, "evidence-manifest.json");
+  writeFileSync(manifestDest, `${JSON.stringify(payload.manifest, null, 2)}\n`, "utf8");
+  writtenFiles.push(manifestDest);
+
+  for (const file of payload.files) {
+    const dest = resolveSafeVaultExtractPath(outDir, file.path);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, Buffer.from(file.contentBase64, "base64"));
+    writtenFiles.push(dest);
+  }
+  return writtenFiles;
 }
 
 export function buildSanitizedEvidenceVaultMetadata(
