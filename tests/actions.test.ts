@@ -1765,8 +1765,10 @@ describe("23security-actions core security guarantees", () => {
         args: ["-n", "eval\\(|innerHTML", "src/"],
       });
 
-      // Script safety gate blocks network, child_process, env, and writes; allows pure read-only assertions
+      // Script safety gate blocks network, child_process, env, and writes; allows pure read-only assertions (even with URL test strings)
       expect(() => validateSafePocScript('fetch("https://evil.example")')).toThrow(/network/i);
+      expect(() => validateSafePocScript('import http from "node:http"; http.get("http://x");')).toThrow(/network/i);
+      expect(() => validateSafePocScript('const p = "https://evil.example"; console.log(p);')).not.toThrow();
       expect(() => validateSafePocScript('import { execSync } from "node:child_process"; execSync("id");')).toThrow(
         /child_process/i,
       );
