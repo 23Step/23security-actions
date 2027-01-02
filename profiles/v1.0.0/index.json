@@ -1,5 +1,6 @@
 {
-  "actionVersion": "v1.0.0",
+  "actionVersion": "v1.1.0",
+  "profilePackVersion": "v1.0.0",
   "count": 20,
   "profiles": [
     {
