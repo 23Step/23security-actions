@@ -89,12 +89,25 @@ All 20 methodology-aligned profiles (CREST, FedRAMP 3PAO, NCSC CHECK, NIST SP 80
 ## Offline Runner Sandbox, Early Fail-Out & Crypto-Sealed Auditor Evidence
 - **Profile-Scoped Offline Sandbox (`--sandbox` / `SEC23_SANDBOX=true`):** Executes bundled offline scanners (`scan`), targeted PoC checks (`poc`), and optional repo tests (`repo-tests`) against an immutable `treeSha` archive inside a secretless environment. The canonical execution transcript is committed via `toolTranscriptCommitment` and redacted inside the zkTLS snapshot block.
 - **Early Fail-Out + Automatic Credit Return:** Every model evaluation is checked immediately for score/findings parity, minimum coverage floor, and cross-model consistency before spending subsequent tokens or submitting. Any early abort automatically calls `/api/v1/attestations/preflight/release` to return reserved company credits.
-- **Crypto-Sealed SOC 2 / ISO 27001 Evidence Vaults (`--evidence` / `SEC23_CAPTURE_EVIDENCE=true`):** Captures SDLC (branch protection, PR approvals, commit provenance) and Access & Identity controls (GitHub/GitLab/Bitbucket/Azure DevOps + optional Okta, Entra ID, Cloudflare), renders auditor-ready SVG screenshots + HTML packet locally, encrypts with **NIST FIPS 203 ML-KEM-768 + AES-256-GCM**, seals `evidenceBundleSha256` into the ML-DSA-87 attestation, and delivers to configurable sinks:
-  - Private CI artifacts (default)
-  - Orphan Git branch (`23sec-evidence`) or dedicated compliance repo across GitHub, GitLab, Bitbucket, Azure DevOps, Jenkins & bare Git
-  - Cloud object storage buckets: **AWS S3** (`s3://`, with optional WORM Object Lock), **Cloudflare R2** (`r2://`), and **Google Cloud Storage** (`gs://`, OAuth2 Bearer or HMAC)
-- **Offline Auditor Unlock:**
+- **Crypto-Sealed Evidence Vaults (`.23sec-vault.enc`) — Full Docs: [23security.io/docs/evidence-vault](https://23security.io/docs/evidence-vault):**
+  - **Two independent toggles:**
+    - `capture_evidence: true` (`--evidence` / `SEC23_CAPTURE_EVIDENCE=true`): Captures SDLC (branch protection, PR approvals, commit provenance) and Access & Identity controls (GitHub/GitLab/Bitbucket/Azure DevOps + optional Okta, Entra ID, Cloudflare) and renders auditor-ready SVG screenshots + HTML packet locally.
+    - `seal_audit_artifacts: true` (`--seal-audit-artifacts` / `SEC23_SEAL_AUDIT_ARTIFACTS=true`): Seals private `compliance-report.md`, `23sec-findings.sarif`, `snapshot-opening-*.json` zkTLS blinders, and `attestation.json` into the same encrypted vault so sensitive audit files survive past CI's 30–90 day artifact retention limit.
+  - **Post-Quantum Hybrid Encryption:** Encrypts locally inside your CI runner with **NIST FIPS 203 `ML-KEM-768` + `AES-256-GCM`** using only your public key (`SEC23_EVIDENCE_PUBLIC_KEY`). Your private `.jwk` decryption key never enters CI or 23Security, and `evidenceBundleSha256` is sealed into the `ML-DSA-87` signed attestation.
+  - **Configurable Multi-Sink Delivery (`evidence_sinks: "artifact,git,gcs"`):**
+    - **`artifact`** (default): Private CI workflow artifact (30-day default / 90-day GitHub limit).
+    - **`git`**: Pure Git orphan branch (`23sec-evidence`, zero touch to `main`, zero-plaintext enforcement). On GitHub Actions, keep the `attest` LLM job strictly `contents: read` and pair it with an isolated downstream `push_evidence_branch` job using the ephemeral `GITHUB_TOKEN` (zero PAT needed, works even when `main` is branch-protected). For a separate dedicated compliance repo or on **GitLab CI**, **Bitbucket Pipelines**, **Azure DevOps**, and **Jenkins / self-hosted Git**, supply a branch-scoped `SEC23_EVIDENCE_GIT_TOKEN` (Project Access Token, Repository Access Token, PAT, or SSH deploy key).
+    - **`s3` / `r2` / `gcs`**: Multi-year cloud object storage buckets — **AWS S3** (`s3://`, with optional S3 Object Lock WORM), **Cloudflare R2** (`r2://`), and **Google Cloud Storage** (`gs://`, OAuth2 Bearer via `SEC23_EVIDENCE_GCS_TOKEN` or bucket-scoped GCS HMAC keys via `SEC23_EVIDENCE_ACCESS_KEY_ID` + `SEC23_EVIDENCE_SECRET_ACCESS_KEY`).
+- **One-Time Keypair Setup & Offline Auditor Unlock (Docker or CLI):**
   ```bash
-  npx 23sec-verify keygen-evidence --out ./evidence-key.jwk
-  npx 23sec-verify ./attestation.json --jwks https://api.23security.io/.well-known/23sec-jwks.json --open-evidence ./evidence-vault.23sec-vault.enc --evidence-key ./evidence-key.jwk --out-dir ./auditor-evidence
+  # Generate keypair locally (store ONLY publicKeyB64url in CI secret SEC23_EVIDENCE_PUBLIC_KEY)
+  docker run --rm --entrypoint 23sec-verify ghcr.io/23step/23sec-runner:v1 keygen-evidence > 23sec-evidence-key.jwk
+  chmod 600 23sec-evidence-key.jwk
+
+  # Unlock & cryptographically tamper-verify any .23sec-vault.enc offline against attestation.json
+  docker run --rm -v "$PWD:/work" -w /work --entrypoint 23sec-verify ghcr.io/23step/23sec-runner:v1 \
+    ./attestation.json \
+    --open-evidence ./evidence-vault.23sec-vault.enc \
+    --evidence-key ./23sec-evidence-key.jwk \
+    --out-dir ./auditor-packet
   ```
