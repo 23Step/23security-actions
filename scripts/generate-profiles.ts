@@ -2,12 +2,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   ACTION_VERSION,
+  PROFILE_PACK_VERSION,
   TESTING_PROFILES,
   computePromptDigest,
   renderProfileMarkdown,
 } from "../src/profiles.js";
 
-const outDir = join(process.cwd(), "profiles", ACTION_VERSION);
+const outDir = join(process.cwd(), "profiles", PROFILE_PACK_VERSION);
 mkdirSync(outDir, { recursive: true });
 
 const indexEntries = TESTING_PROFILES.map((profile) => {
@@ -33,8 +34,8 @@ const indexEntries = TESTING_PROFILES.map((profile) => {
 
 writeFileSync(
   join(outDir, "index.json"),
-  `${JSON.stringify({ actionVersion: ACTION_VERSION, count: indexEntries.length, profiles: indexEntries }, null, 2)}\n`,
+  `${JSON.stringify({ actionVersion: ACTION_VERSION, profilePackVersion: PROFILE_PACK_VERSION, count: indexEntries.length, profiles: indexEntries }, null, 2)}\n`,
   "utf8",
 );
 
-console.log(`Generated ${indexEntries.length} open-source testing profiles in profiles/${ACTION_VERSION}/`);
+console.log(`Generated ${indexEntries.length} open-source testing profiles in profiles/${PROFILE_PACK_VERSION}/ (runner ${ACTION_VERSION})`);

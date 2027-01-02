@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ACTION_VERSION, TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
+import { PROFILE_PACK_VERSION, TESTING_PROFILES, computePromptDigest } from "../src/profiles.js";
 
-const dir = join(process.cwd(), "profiles", ACTION_VERSION);
+const dir = join(process.cwd(), "profiles", PROFILE_PACK_VERSION);
 const index = JSON.parse(readFileSync(join(dir, "index.json"), "utf8")) as {
   count: number;
   profiles: Array<{ id: string; promptDigest: string }>;
@@ -18,7 +18,7 @@ for (const profile of TESTING_PROFILES) {
     promptDigest: string;
   };
   if (fileJson.promptDigest !== expectedDigest) {
-    throw new Error(`Digest drift in profiles/${ACTION_VERSION}/${profile.id}.json`);
+    throw new Error(`Digest drift in profiles/${PROFILE_PACK_VERSION}/${profile.id}.json`);
   }
 }
 
