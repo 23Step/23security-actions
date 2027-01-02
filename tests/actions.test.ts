@@ -1690,6 +1690,30 @@ describe("23security-actions core security guarantees", () => {
       expect(openedAudit.valid).toBe(true);
       const unpackedReport = openedAudit.payload.files.find((f) => f.path === "audit-artifacts/compliance-report.md");
       expect(Buffer.from(unpackedReport!.contentBase64, "base64").toString("utf8")).toContain("F-001 SQLi");
+
+      // Unauthenticated HTTPS origin on read-only GitHub Actions attest job defers cleanly to push_evidence_branch
+      const ghDir = mkdtempSync(join(tmpdir(), "23sec-gh-readonly-"));
+      try {
+        execFileSync("git", ["init", "-b", "main"], { cwd: ghDir });
+        execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/app.git"], { cwd: ghDir });
+        const deferredDeliveries = await deliverEvidenceVaultToSinks({
+          envelope: auditVaultEnv,
+          runTag: "defer-test",
+          config: {
+            sinks: ["artifact", "git"],
+            artifactDir: join(ghDir, ".23security-artifacts"),
+            repoDir: ghDir,
+            gitBranch: "23sec-evidence",
+            deferGitPushWhenUnauthenticated: true,
+          },
+        });
+        const gitRes = deferredDeliveries.find((d) => d.sink === "git");
+        expect(gitRes?.ok).toBe(true);
+        expect(gitRes?.deferred).toBe(true);
+        expect(gitRes?.error).toBeUndefined();
+      } finally {
+        rmSync(ghDir, { recursive: true, force: true });
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -21,6 +21,12 @@ export interface EvidenceSinkConfig {
   gitRemote?: string;
   /** Optional HTTPS push token (e.g. SEC23_EVIDENCE_GIT_TOKEN) passed ephemerally via http.extraHeader (never persisted to .git/config) */
   gitToken?: string;
+  /**
+   * When true (default in GitHub Actions `attest` job with `contents: read` & `persist-credentials: false`),
+   * defers unauthenticated same-repo `origin` pushes cleanly to an isolated downstream `push_evidence_branch` job
+   * instead of failing with `fatal: could not read Username`.
+   */
+  deferGitPushWhenUnauthenticated?: boolean;
   /** Cloud object storage target: s3://bucket/prefix, r2://bucket/prefix, gs://bucket/prefix, or https://... */
   bucketUrl?: string;
   s3Endpoint?: string;
@@ -39,6 +45,8 @@ export interface EvidenceSinkConfig {
 export interface EvidenceSinkDeliveryResult {
   sink: EvidenceSinkKind;
   ok: boolean;
+  /** True when the `attest` job intentionally handed off same-repo Git push to a downstream isolated job (`contents: write`). */
+  deferred?: boolean;
   location: string;
   error?: string;
 }
@@ -579,11 +587,41 @@ export async function deliverEvidenceVaultToSinks(params: {
       }
       results.push({ sink: "artifact", ok: true, location: vaultPath });
     } else if (sink === "git") {
+      const targetBranch = params.config.gitBranch ?? "23sec-evidence";
+      const targetRemote = params.config.gitRemote?.trim() || "origin";
+      if (
+        params.config.deferGitPushWhenUnauthenticated &&
+        !params.config.gitToken?.trim() &&
+        targetRemote === "origin"
+      ) {
+        const extraHeaderProbe = spawnSync(
+          "git",
+          ["-c", "safe.directory=*", "config", "--local", "--get-regexp", "http\\..*\\.extraheader"],
+          { cwd: params.config.repoDir, encoding: "utf8" },
+        );
+        const remoteUrlProbe = spawnSync(
+          "git",
+          ["-c", "safe.directory=*", "remote", "get-url", "origin"],
+          { cwd: params.config.repoDir, encoding: "utf8" },
+        );
+        const hasPersistedHeader = extraHeaderProbe.status === 0 && Boolean(extraHeaderProbe.stdout?.trim());
+        const remoteUrl = (remoteUrlProbe.stdout ?? "").trim();
+        const isUnauthHttps = /^https?:\/\/[^@/]+@/i.test(remoteUrl) === false && /^https?:\/\//i.test(remoteUrl);
+        if (!hasPersistedHeader && isUnauthHttps) {
+          results.push({
+            sink: "git",
+            ok: true,
+            deferred: true,
+            location: `origin#${targetBranch}:${relativeObjectPath}`,
+          });
+          continue;
+        }
+      }
       results.push(
         pushEvidenceVaultToGitBranch({
           repoDir: params.config.repoDir,
-          branch: params.config.gitBranch ?? "23sec-evidence",
-          remote: params.config.gitRemote ?? "origin",
+          branch: targetBranch,
+          remote: targetRemote,
           gitToken: params.config.gitToken,
           objectPath: relativeObjectPath,
           vaultBytes,

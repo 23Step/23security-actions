@@ -471,7 +471,7 @@ async function main(): Promise<void> {
 
     // Step 3C: Optional crypto-sealed SOC 2 / ISO 27001 evidence screenshots and/or encrypted audit-artifact vault
     let evidenceVaultMeta;
-    let evidenceDeliveries: Array<{ sink: string; ok: boolean; location: string; error?: string }> = [];
+    let evidenceDeliveries: Array<{ sink: string; ok: boolean; deferred?: boolean; location: string; error?: string }> = [];
     if (vaultEnabled) {
       const evidencePayload = await collectComplianceEvidence({
         companySlug,
@@ -502,6 +502,7 @@ async function main(): Promise<void> {
           gitBranch: evidenceGitBranch,
           gitRemote: evidenceGitRemote,
           gitToken: evidenceGitToken,
+          deferGitPushWhenUnauthenticated: env.GITHUB_ACTIONS === "true",
           bucketUrl: evidenceBucketUrl,
           s3Endpoint: evidenceS3Endpoint,
           s3Region: evidenceS3Region,
@@ -515,7 +516,7 @@ async function main(): Promise<void> {
         },
       });
       const okSinks = evidenceDeliveries
-        .filter((d) => d.ok)
+        .filter((d) => d.ok && !d.deferred)
         .map((d) => d.sink as EvidenceSinkKind);
       evidenceVaultMeta = buildSanitizedEvidenceVaultMetadata(
         sealed.envelope,
@@ -644,8 +645,14 @@ async function main(): Promise<void> {
               ]
             : []),
           ...evidenceDeliveries
-            .filter((d) => d.ok)
+            .filter((d) => d.ok && !d.deferred)
             .map((d) => `- **Evidence Delivered (${d.sink}):** \`${d.location}\``),
+          ...evidenceDeliveries
+            .filter((d) => d.deferred)
+            .map(
+              (d) =>
+                `- **Evidence Hand-Off (${d.sink}):** Deferred to isolated \`push_evidence_branch\` job (\`${d.location}\`) — \`attest\` stays strictly \`contents: read\` (set \`SEC23_EVIDENCE_GIT_TOKEN\` to push directly).`,
+            ),
           ...evidenceDeliveries
             .filter((d) => !d.ok)
             .map((d) => `- **Evidence Sink Warning (${d.sink}):** ${d.error ?? "Delivery failed"}`),
