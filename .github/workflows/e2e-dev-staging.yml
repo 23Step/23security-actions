@@ -170,7 +170,7 @@ jobs:
           trivy fs --scanners misconfig --exit-code 1 Dockerfile
           node -e '
             const http = require("node:http");
-            const { spawnSync } = require("node:child_process");
+            const { spawn } = require("node:child_process");
             const srv = http.createServer((req, res) => {
               res.setHeader("Content-Type", "application/json");
               if (req.url === "/api/v1/attestations/preflight") {
@@ -183,7 +183,7 @@ jobs:
             });
             srv.listen(0, "127.0.0.1", () => {
               const port = srv.address().port;
-              const r = spawnSync("23sec-runner", ["attest", "--dry-run"], {
+              const child = spawn("23sec-runner", ["attest", "--dry-run"], {
                 stdio: "inherit",
                 env: {
                   ...process.env,
@@ -195,7 +195,7 @@ jobs:
                   SEC23_ARTIFACT_DIR: ".23security-artifacts",
                 },
               });
-              srv.close(() => process.exit(r.status ?? 1));
+              child.on("close", (code) => srv.close(() => process.exit(code ?? 1)));
             });
           '
           test -f .23security-artifacts/dry-run-result.json
