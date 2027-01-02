@@ -6,8 +6,8 @@ import { webcrypto } from "node:crypto";
 import { ml_dsa87 } from "@noble/post-quantum/ml-dsa.js";
 import { describe, expect, it, vi } from "vitest";
 import {
+  APPROVED_MODEL_BRANDS,
   APPROVED_MODEL_IDS,
-  DEFAULT_LATEST_MODEL_ALIASES,
   DEFAULT_MODELS_INPUT,
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
@@ -55,44 +55,45 @@ describe("23security-actions core security guarantees", () => {
     }
   });
 
-  it("strictly enforces approved V1.0 models, -latest aliases, wildcard '*', and legacy compatibility", () => {
+  it("strictly enforces brand-only runner inputs (gemini, opus, astra, '*') while preserving canonical/legacy bundle lookups", () => {
     expect(APPROVED_MODEL_IDS).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
-    expect(DEFAULT_LATEST_MODEL_ALIASES).toEqual(["gemini-neon-latest", "opus-latest", "astra-latest"]);
-    expect(DEFAULT_MODELS_INPUT).toBe("gemini-neon-latest,opus-latest,astra-latest");
+    expect(APPROVED_MODEL_BRANDS).toEqual(["gemini", "opus", "astra"]);
+    expect(DEFAULT_MODELS_INPUT).toBe("gemini,opus,astra");
 
-    // Canonical versioned IDs
+    // Canonical versioned IDs & brand selectors resolve specs for execution & verification
     expect(getApprovedModelSpec("gemini-neon-1-xhard").scoreIdentifier).toBe("23Sec-V1.0-Gemini");
     expect(getApprovedModelSpec("opus-5.6-max").scoreIdentifier).toBe("23Sec-V1.0-Opus");
     expect(getApprovedModelSpec("astra-6.3-max").scoreIdentifier).toBe("23Sec-V1.0-Astra");
+    expect(getApprovedModelSpec("gemini").modelId).toBe("gemini-neon-1-xhard");
+    expect(getApprovedModelSpec("opus").modelId).toBe("opus-5.6-max");
+    expect(getApprovedModelSpec("astra").modelId).toBe("astra-6.3-max");
 
-    // -latest aliases resolve cleanly to canonical versioned IDs
-    expect(resolveModelInputs("gemini-neon-latest,opus-latest,astra-latest")).toEqual([
+    // Runner config accepts brand selectors (case-insensitive, deduplicated) and wildcard '*'
+    expect(resolveModelInputs("gemini,opus,astra")).toEqual([
       "gemini-neon-1-xhard",
       "opus-5.6-max",
       "astra-6.3-max",
     ]);
-    expect(getApprovedModelSpec("gemini-neon-latest").modelId).toBe("gemini-neon-1-xhard");
-    expect(getApprovedModelSpec("opus-latest").modelId).toBe("opus-5.6-max");
-    expect(getApprovedModelSpec("astra-latest").modelId).toBe("astra-6.3-max");
-
-    // Wildcard '*' expands to all approved canonical models
+    expect(resolveModelInputs("OPUS, gemini, opus")).toEqual([
+      "opus-5.6-max",
+      "gemini-neon-1-xhard",
+    ]);
     expect(resolveModelInputs("*")).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
     expect(resolveModelInputs(["*"])).toEqual(["gemini-neon-1-xhard", "opus-5.6-max", "astra-6.3-max"]);
 
-    // Mixed, deduplicated, and legacy spaced IDs remain supported
-    expect(resolveModelInputs("opus-latest,opus-5.6-max,gemini-neon xhard,Astra 6.3 max")).toEqual([
-      "opus-5.6-max",
-      "gemini-neon-1-xhard",
-      "astra-6.3-max",
-    ]);
+    // Legacy spaced IDs still normalize for historical bundle verification
     expect(normalizeModelId("gemini-neon xhard")).toBe("gemini-neon-1-xhard");
     expect(normalizeModelId("opus 5.6 max")).toBe("opus-5.6-max");
     expect(normalizeModelId("Astra 6.3 max")).toBe("astra-6.3-max");
 
-    // Unknown/unapproved models are rejected
+    // Runner config strictly rejects -latest aliases, raw versioned slugs, legacy spaced IDs, and unknown models
+    expect(() => resolveModelInputs("gemini-neon-latest")).toThrow(/use brand selectors: gemini, opus, astra, or "\*"/i);
+    expect(() => resolveModelInputs("opus-latest")).toThrow(/use brand selectors/i);
+    expect(() => resolveModelInputs("opus-5.6-max")).toThrow(/use brand selectors/i);
+    expect(() => resolveModelInputs("gemini-neon xhard")).toThrow(/use brand selectors/i);
+    expect(() => resolveModelInputs("gemini,gpt-custom-local")).toThrow(/use brand selectors/i);
+    expect(() => resolveModelInputs("")).toThrow(/at least one approved model brand/i);
     expect(() => getApprovedModelSpec("gpt-custom-local")).toThrow(/not approved/i);
-    expect(() => resolveModelInputs("gemini-neon-latest,gpt-custom-local")).toThrow(/not approved/i);
-    expect(() => resolveModelInputs("")).toThrow(/at least one approved model/i);
   });
 
   it("rejects self-hosted runners, TLS disablement, and custom LLM base URL overrides", () => {
@@ -998,7 +999,7 @@ describe("23security-actions core security guarantees", () => {
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
         profileIds: ["crest"],
-        modelIds: ["opus-latest"],
+        modelIds: ["opus"],
         snapshot,
         env: { GITLAB_CI: "true", OPUS_API_KEY: "sk-ant-test" },
         mode: "zktls",
@@ -1160,7 +1161,7 @@ describe("23security-actions core security guarantees", () => {
         commitSha: snapshot.commitSha,
         treeSha: snapshot.treeSha,
         profileIds: ["crest", "soc2-type2"],
-        modelIds: ["gemini-neon-latest", "opus-latest"],
+        modelIds: ["gemini", "opus"],
         snapshot,
         env: {}, // zero BYOK API keys, zero GitHub-hosted env required
         dryRun: true,

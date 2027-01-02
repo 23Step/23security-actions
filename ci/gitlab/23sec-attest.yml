@@ -2,9 +2,9 @@
 # Include in your `.gitlab-ci.yml` or copy directly as a job.
 #
 # Required GitLab CI/CD Masked Variables (stay strictly inside your runner):
-#   - GEMINI_API_KEY (if using gemini-neon-latest / gemini-neon-1-xhard / *)
-#   - OPUS_API_KEY   (if using opus-latest / opus-5.6-max / *)
-#   - ASTRA_API_KEY  (if using astra-latest / astra-6.3-max / *)
+#   - GEMINI_API_KEY (if using gemini or *)
+#   - OPUS_API_KEY   (if using opus or *)
+#   - ASTRA_API_KEY  (if using astra or *)
 #
 # Authentication:
 #   - On GitLab.com SaaS: uses zero-secret `id_tokens: SEC23_OIDC_TOKEN` automatically!
@@ -17,7 +17,7 @@
     GIT_DEPTH: "1"
     SEC23_COMPANY_SLUG: "your-company"
     SEC23_PROFILES: "crest,soc2-type2,owasp-asvs"
-    SEC23_MODELS: "gemini-neon-latest,opus-latest,astra-latest"
+    SEC23_MODELS: "gemini,opus,astra"
     SEC23_AUTO_PUBLISH: "false"
     SEC23_SKIP_IF_NO_CREDITS: "false"
     SEC23_DRY_RUN: "false"

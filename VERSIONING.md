@@ -74,11 +74,12 @@ If an AI lab unexpectedly retires one of the locked model APIs before the next p
 - **What you get:** 100% immutable runner binary, locked models, and prompts until bumped via an explicit PR.
 
 ### Choosing Models Inside `v1`
-Because `v1` locks each brand to its exact `23Sec-V1.0` model, you only choose **which providers** you have BYOK keys for (1, 2, or all 3):
-- **Default:** `gemini-neon-latest,opus-latest,astra-latest` (resolves to the 3 locked `V1.0` models)
-- **Canonical pinned slugs:** `gemini-neon-1-xhard,opus-5.6-max,astra-6.3-max`
-- **Brand shorthands:** `gemini,opus,astra`
-- **All approved models:** `*`
+Because `v1` locks each brand to its exact `23Sec-V1.0` model, CI configs strictly accept **brand selectors** (or `*`) for the providers you have BYOK keys for — never raw model slugs or `-latest` aliases:
+- **Default:** `gemini,opus,astra` (resolves to `gemini-neon-1-xhard`, `opus-5.6-max`, `astra-6.3-max`)
+- **Single brand or subset:** e.g. `opus` or `gemini,opus`
+- **All approved brands:** `*`
+
+Signed attestation bundles, zkTLS receipts, and Trust Pages continue recording the exact canonical `modelId` (`gemini-neon-1-xhard`, `opus-5.6-max`, `astra-6.3-max`) for full cryptographic auditability.
 
 ---
 

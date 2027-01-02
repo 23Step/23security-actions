@@ -22,7 +22,7 @@ pipelines:
           script:
             - export SEC23_COMPANY_SLUG="your-company"
             - export SEC23_PROFILES="crest,soc2-type2,owasp-asvs"
-            - export SEC23_MODELS="gemini-neon-latest,opus-latest,astra-latest"
+            - export SEC23_MODELS="gemini,opus,astra"
             - export SEC23_SKIP_IF_NO_CREDITS="false"
             - export SEC23_DRY_RUN="false"
             - 23sec-runner attest

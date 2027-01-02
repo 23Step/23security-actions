@@ -8,10 +8,7 @@ export type LegacyApprovedModelId =
   | "opus 5.6 max"
   | "Astra 6.3 max";
 
-export type LatestModelAlias =
-  | "gemini-neon-latest"
-  | "opus-latest"
-  | "astra-latest";
+export type ModelBrandSelector = "gemini" | "opus" | "astra";
 
 export type ScoreIdentifier =
   | "23Sec-V1.0-Gemini"
@@ -24,7 +21,7 @@ export type ReasoningEffort = "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ApprovedModelSpec {
   readonly modelId: ApprovedModelId;
-  readonly latestAlias: LatestModelAlias;
+  readonly brandSelector: ModelBrandSelector;
   readonly legacyModelId: LegacyApprovedModelId;
   readonly providerModelId: string;
   readonly providerEffort?: ReasoningEffort;
@@ -40,7 +37,7 @@ export interface ApprovedModelSpec {
 export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec>> = Object.freeze({
   "gemini-neon-1-xhard": {
     modelId: "gemini-neon-1-xhard",
-    latestAlias: "gemini-neon-latest",
+    brandSelector: "gemini",
     legacyModelId: "gemini-neon xhard",
     providerModelId: "gemini-neon-xhard",
     scoreIdentifier: "23Sec-V1.0-Gemini",
@@ -53,7 +50,7 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
   },
   "opus-5.6-max": {
     modelId: "opus-5.6-max",
-    latestAlias: "opus-latest",
+    brandSelector: "opus",
     legacyModelId: "opus 5.6 max",
     // Temporary testing override: cheapest Anthropic model (revert to claude-opus-5-6 / max after E2E testing)
     providerModelId: "claude-haiku-5-5",
@@ -68,7 +65,7 @@ export const APPROVED_MODELS: Readonly<Record<ApprovedModelId, ApprovedModelSpec
   },
   "astra-6.3-max": {
     modelId: "astra-6.3-max",
-    latestAlias: "astra-latest",
+    brandSelector: "astra",
     legacyModelId: "Astra 6.3 max",
     providerModelId: "Astra 6.3 max",
     scoreIdentifier: "23Sec-V1.0-Astra",
@@ -87,18 +84,18 @@ export const APPROVED_MODEL_IDS: readonly ApprovedModelId[] = Object.freeze([
   "astra-6.3-max",
 ]);
 
-export const DEFAULT_LATEST_MODEL_ALIASES: readonly LatestModelAlias[] = Object.freeze([
-  "gemini-neon-latest",
-  "opus-latest",
-  "astra-latest",
+export const APPROVED_MODEL_BRANDS: readonly ModelBrandSelector[] = Object.freeze([
+  "gemini",
+  "opus",
+  "astra",
 ]);
 
-export const DEFAULT_MODELS_INPUT = DEFAULT_LATEST_MODEL_ALIASES.join(",");
+export const DEFAULT_MODELS_INPUT = APPROVED_MODEL_BRANDS.join(",");
 
-export const LATEST_MODEL_ALIAS_MAP: Readonly<Record<LatestModelAlias, ApprovedModelId>> = Object.freeze({
-  "gemini-neon-latest": "gemini-neon-1-xhard",
-  "opus-latest": "opus-5.6-max",
-  "astra-latest": "astra-6.3-max",
+export const MODEL_BRAND_MAP: Readonly<Record<ModelBrandSelector, ApprovedModelId>> = Object.freeze({
+  gemini: "gemini-neon-1-xhard",
+  opus: "opus-5.6-max",
+  astra: "astra-6.3-max",
 });
 
 export const LEGACY_MODEL_ID_MAP: Readonly<Record<LegacyApprovedModelId, ApprovedModelId>> = Object.freeze({
@@ -107,21 +104,16 @@ export const LEGACY_MODEL_ID_MAP: Readonly<Record<LegacyApprovedModelId, Approve
   "Astra 6.3 max": "astra-6.3-max",
 });
 
-const MODEL_ALIAS_LOOKUP: Readonly<Record<string, ApprovedModelId>> = Object.freeze({
+const MODEL_ID_LOOKUP: Readonly<Record<string, ApprovedModelId>> = Object.freeze({
   // Canonical versioned IDs
   "gemini-neon-1-xhard": "gemini-neon-1-xhard",
   "opus-5.6-max": "opus-5.6-max",
   "astra-6.3-max": "astra-6.3-max",
-  // Latest aliases
-  "gemini-neon-latest": "gemini-neon-1-xhard",
-  "gemini-latest": "gemini-neon-1-xhard",
-  "opus-latest": "opus-5.6-max",
-  "astra-latest": "astra-6.3-max",
-  // Family shorthand aliases
+  // Brand selectors
   gemini: "gemini-neon-1-xhard",
   opus: "opus-5.6-max",
   astra: "astra-6.3-max",
-  // Legacy V1.0 spaced IDs (backward compatibility)
+  // Legacy V1.0 spaced IDs (backward compatibility for historical bundle verification)
   "gemini-neon xhard": "gemini-neon-1-xhard",
   "opus 5.6 max": "opus-5.6-max",
   "astra 6.3 max": "astra-6.3-max",
@@ -138,19 +130,18 @@ export function isApprovedModelId(value: string): value is ApprovedModelId {
 }
 
 /**
- * Resolves a single canonical model ID, `-latest` alias, family shorthand, or legacy V1.0
- * spaced ID into its canonical versioned `ApprovedModelId`. Returns `null` for `"*"` or unknown values.
+ * Resolves a single canonical model ID, brand selector, or legacy V1.0 spaced ID into its
+ * canonical versioned `ApprovedModelId` (for bundle verification & spec lookup).
  */
 export function normalizeModelId(value: string): ApprovedModelId | null {
   const key = value.trim().toLowerCase();
-  return MODEL_ALIAS_LOOKUP[key] ?? null;
+  return MODEL_ID_LOOKUP[key] ?? null;
 }
 
 /**
- * Resolves a CSV string or array of model selectors — supporting canonical versioned IDs
- * (`gemini-neon-1-xhard`, `opus-5.6-max`, `astra-6.3-max`), `-latest` aliases
- * (`gemini-neon-latest`, `opus-latest`, `astra-latest`), wildcard (`*`), and legacy spaced IDs —
- * into a deduplicated list of canonical `ApprovedModelId`s.
+ * Strictly resolves runner config `models` inputs.
+ * Because Runner v1 locks exact models per brand (`23Sec-V1.0`), only brand selectors
+ * (`gemini`, `opus`, `astra`) and wildcard (`*`) are accepted in CI configs.
  */
 export function resolveModelInputs(input: string | readonly string[]): ApprovedModelId[] {
   const rawTokens = (typeof input === "string" ? input.split(",") : input)
@@ -159,7 +150,7 @@ export function resolveModelInputs(input: string | readonly string[]): ApprovedM
 
   if (rawTokens.length === 0) {
     throw new Error(
-      `At least one approved model must be selected. Allowed: ${APPROVED_MODEL_IDS.join(", ")}, ${DEFAULT_LATEST_MODEL_ALIASES.join(", ")}, or "*".`,
+      `At least one approved model brand must be selected. Allowed: ${APPROVED_MODEL_BRANDS.join(", ")}, or "*".`,
     );
   }
 
@@ -179,13 +170,13 @@ export function resolveModelInputs(input: string | readonly string[]): ApprovedM
       }
       continue;
     }
-    const normalized = normalizeModelId(token);
-    if (!normalized) {
+    const key = token.toLowerCase();
+    if (!Object.prototype.hasOwnProperty.call(MODEL_BRAND_MAP, key)) {
       throw new Error(
-        `Model "${token}" is not approved for 23Sec V1.0 attestation. Allowed models: ${APPROVED_MODEL_IDS.join(", ")}, ${DEFAULT_LATEST_MODEL_ALIASES.join(", ")}, or "*".`,
+        `Invalid model selector "${token}". Runner v1 locks exact models per brand — use brand selectors: ${APPROVED_MODEL_BRANDS.join(", ")}, or "*".`,
       );
     }
-    add(normalized);
+    add(MODEL_BRAND_MAP[key as ModelBrandSelector]);
   }
 
   return resolved;
@@ -195,7 +186,7 @@ export function getApprovedModelSpec(modelId: string): ApprovedModelSpec {
   const canonical = isApprovedModelId(modelId) ? modelId : normalizeModelId(modelId);
   if (!canonical) {
     throw new Error(
-      `Model "${modelId}" is not approved for 23Sec V1.0 attestation. Allowed models: ${APPROVED_MODEL_IDS.join(", ")}, ${DEFAULT_LATEST_MODEL_ALIASES.join(", ")}, or "*".`,
+      `Model "${modelId}" is not approved for 23Sec V1.0 attestation. Allowed brands: ${APPROVED_MODEL_BRANDS.join(", ")}, or "*".`,
     );
   }
   return APPROVED_MODELS[canonical];

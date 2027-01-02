@@ -5,6 +5,7 @@ import {
   ApprovedModelSpec,
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
+  isApprovedModelId,
   resolveModelInputs,
 } from "../models.js";
 import {
@@ -777,7 +778,9 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
     promptDigest: computePromptDigest(p),
   }));
 
-  const resolvedModelIds = resolveModelInputs(options.modelIds);
+  const resolvedModelIds: ApprovedModelId[] = options.modelIds.every((id) => isApprovedModelId(id))
+    ? Array.from(new Set(options.modelIds as readonly ApprovedModelId[]))
+    : resolveModelInputs(options.modelIds);
   const modelSpecs = resolvedModelIds.map((id) => getApprovedModelSpec(id));
   const sanitizedResults: SanitizedModelAttestation[] = [];
   const zktlsReceipts: SignedZkTlsReceipt[] = [];

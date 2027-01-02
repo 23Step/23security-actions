@@ -59,7 +59,7 @@ async function main(): Promise<void> {
         "Options (also configurable via INPUT_* / SEC23_* env vars):",
         "  --company <slug>          Registered 23Security company slug",
         "  --profiles <csv>          Comma-separated methodology profiles (default: crest)",
-        "  --models <csv>            Comma-separated approved V1.0 models, -latest aliases, or '*' (default: gemini-neon-latest,opus-latest,astra-latest)",
+        "  --models <csv>            Comma-separated V1.0 brand selectors (gemini, opus, astra) or '*' (default: gemini,opus,astra)",
         "  --repo-dir <path>         Git workspace path (default: GITHUB_WORKSPACE / CI_PROJECT_DIR / cwd)",
         "  --commit-ref <ref>        Git commit/ref to snapshot from object storage (default: HEAD)",
         "  --artifact-dir <dir>      Local directory for private reports & openings (default: .23security-artifacts)",

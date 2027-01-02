@@ -13,9 +13,9 @@ on:
         default: "crest"
         type: string
       models:
-        description: "Comma-separated approved V1.0 models (gemini-neon-1-xhard, opus-5.6-max, astra-6.3-max), -latest aliases (gemini-neon-latest, opus-latest, astra-latest), or '*' for all"
+        description: "Comma-separated V1.0 model brand selectors (gemini, opus, astra) or '*' for all — exact models are locked by runner @v1"
         required: false
-        default: "gemini-neon-latest,opus-latest,astra-latest"
+        default: "gemini,opus,astra"
         type: string
       auto_publish:
         description: "Publish sanitized scores immediately without manual approval (default false -> review in Portal)"
