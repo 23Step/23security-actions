@@ -14,7 +14,8 @@ import {
   readOptionalRepoRunnerConfig,
   validateSanitizedRunPayload,
 } from "../sanitizer.js";
-import { runIsolatedSandboxChecks } from "../sandbox.js";
+import { runIsolatedSandboxChecksAsync } from "../sandbox.js";
+import { proposeLlmSandboxChecks } from "../sandbox-planner.js";
 import {
   type EvidenceSinkKind,
   buildSanitizedEvidenceVaultMetadata,
@@ -332,10 +333,14 @@ async function main(): Promise<void> {
 
   let submittedSuccessfully = false;
   try {
-    // Step 3A: Execute profile-scoped offline sandbox checks (secretless, immutable treeSha)
+    // Step 3A: Execute 2-phase profile-scoped offline sandbox checks (secretless, immutable treeSha)
+    // Phase 1A-C: Tier 1 offline scanners (gitleaks/trivy), secretless dependency hydration, Tier 3 repo tests, static PoCs
+    // Phase 1D: LLM-proposed targeted read-only verification commands & Node/TS security probe scripts
+    const plannerModelSpec = !dryRun && modelIds.length > 0 ? getApprovedModelSpec(modelIds[0]!) : undefined;
+    const plannerApiKey = plannerModelSpec ? (env[plannerModelSpec.apiKeyEnvVar] ?? "").trim() : "";
     const sandboxOut =
       !dryRun && sandboxEnabled
-        ? runIsolatedSandboxChecks({
+        ? await runIsolatedSandboxChecksAsync({
             repoDir: workspace,
             commitSha: snapshot.commitSha,
             treeSha: snapshot.treeSha,
@@ -344,8 +349,45 @@ async function main(): Promise<void> {
             repoTestCommand,
             pocCommands: runnerConfig?.sandbox?.pocCommands,
             vulnDbDir,
+            llmPlanner:
+              plannerModelSpec && plannerApiKey
+                ? async ({ baselineResults, hasNodeModules }) =>
+                    proposeLlmSandboxChecks({
+                      model: plannerModelSpec,
+                      apiKey: plannerApiKey,
+                      profiles,
+                      snapshot,
+                      baselineResults,
+                      hasNodeModules,
+                    })
+                : undefined,
           })
         : undefined;
+
+    if (sandboxOut) {
+      if (sandboxOut.dependencyHydration?.method) {
+        console.log(
+          `[23Security] Sandbox dependency hydration (${sandboxOut.dependencyHydration.method}): ${sandboxOut.dependencyHydration.hydrated ? "ok" : "skipped"}${sandboxOut.dependencyHydration.durationMs !== undefined ? ` (${sandboxOut.dependencyHydration.durationMs}ms)` : ""}${sandboxOut.dependencyHydration.warning ? ` — ${sandboxOut.dependencyHydration.warning}` : ""}`,
+        );
+      }
+      if (sandboxOut.results.length > 0) {
+        console.log(
+          `[23Security] Sandbox executed ${sandboxOut.results.length} check(s) [${sandboxOut.metadata.capabilitiesExecuted.join(",")}] — tools=${sandboxOut.metadata.toolsExecuted.join(",")} testsPassed=${sandboxOut.metadata.testsPassed} testsFailed=${sandboxOut.metadata.testsFailed}${sandboxOut.metadata.toolTranscriptCommitment ? ` commitment=${sandboxOut.metadata.toolTranscriptCommitment.slice(0, 23)}...` : ""}`,
+        );
+        for (const r of sandboxOut.results) {
+          console.log(
+            `[23Security]   • [${r.tier}] ${r.tool}: ${r.command} -> exit=${r.exitCode} (${r.durationMs}ms)`,
+          );
+        }
+      } else {
+        console.warn(
+          `[23Security] Sandbox enabled, but 0 checks executed (${sandboxOut.skippedNotices.map((n) => `${n.tool}: ${n.reason}`).join("; ") || "no capabilities matched"}).`,
+        );
+      }
+      for (const notice of sandboxOut.skippedNotices) {
+        console.log(`[23Security]   (sandbox notice) [${notice.tier}] ${notice.tool}: ${notice.reason}`);
+      }
+    }
 
     // Step 3B: Execute independent Proxy-Mode TLS 1.3 zkTLS multi-model BYOK evaluation (fails fast on score inconsistency)
     const {
@@ -370,6 +412,7 @@ async function main(): Promise<void> {
       reservationId: preflight.reservationId,
       sandboxMetadata: sandboxOut?.metadata,
       sandboxTranscriptBody: sandboxOut?.transcriptBody || undefined,
+      sandboxOutput: sandboxOut,
       verifierWsUrl: dryRun ? undefined : preflight.verifierWsUrl,
       sessionTickets: dryRun ? undefined : preflight.sessionTickets,
       evaluator: dryRun ? new DryRunNoOpEvaluator() : new ZkTlsProverEvaluator({ env }),
@@ -589,8 +632,12 @@ async function main(): Promise<void> {
           `- **Git Commit / Tree:** \`${snapshot.commitSha.slice(0, 12)}\` / \`${snapshot.treeSha.slice(0, 12)}\``,
           `- **Provenance:** Proxy-Mode TLS 1.3 zkTLS + SHA-256 Snapshot Commitment + ML-DSA-87`,
           ...(sandboxOut && sandboxOut.metadata.toolsExecuted.length > 0
-            ? [`- **Sandbox Execution:** ${sandboxOut.metadata.toolsExecuted.join(", ")} (transcript sealed locally)`]
-            : []),
+            ? [
+                `- **Sandbox Execution:** ${sandboxOut.metadata.toolsExecuted.join(", ")} (${sandboxOut.results.length} check(s) · ${sandboxOut.metadata.testsPassed} passed / ${sandboxOut.metadata.testsFailed} failed · transcript sealed locally)`,
+              ]
+            : sandboxEnabled
+              ? [`- **Sandbox Execution:** 0 checks executed (${sandboxOut?.skippedNotices.map((n) => n.tool).join(", ") || "none available"})`]
+              : []),
           ...(evidenceVaultMeta
             ? [
                 `- **Crypto-Sealed Auditor Vault:** \`${evidenceVaultMeta.encryptionAlg}\` (${evidenceVaultMeta.controlsPassed}/${evidenceVaultMeta.controlsEvaluated} controls${sealAuditArtifacts ? " + sealed private audit artifacts" : ""} · sinks: ${evidenceVaultMeta.sinks.join(", ")})`,

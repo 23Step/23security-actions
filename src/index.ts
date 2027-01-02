@@ -6,6 +6,7 @@ export * from "./crypto.js";
 export * from "./repo-reader.js";
 export * from "./git-snapshot.js";
 export * from "./sandbox.js";
+export * from "./sandbox-planner.js";
 export * from "./evidence.js";
 export * from "./evidence-sink.js";
 export * from "./zktls.js";

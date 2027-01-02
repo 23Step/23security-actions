@@ -37,6 +37,7 @@ import {
   SanitizedSandboxMetadataPayload,
   validateSanitizedRunPayload,
 } from "../sanitizer.js";
+import type { SandboxExecutionOutput } from "../sandbox.js";
 import {
   type ConsistencyValidationOptions,
   SeverityCountsSchema,
@@ -797,6 +798,8 @@ export interface RunAttestationOptions {
   /** Optional sanitized offline sandbox metadata + redacted transcript body for LLM tool context. */
   sandboxMetadata?: SanitizedSandboxMetadataPayload;
   sandboxTranscriptBody?: string;
+  /** Optional full local sandbox execution output for rendering inside private compliance-report.md (never sent to 23Security). */
+  sandboxOutput?: SandboxExecutionOutput;
   /** Optional sanitized crypto-sealed evidence vault summary bound into the run payload. */
   evidenceVaultMetadata?: SanitizedEvidenceVaultMetadataPayload;
   /** Consistency & early fail-out thresholds (defaults enforced for non-dry-run runs). */
@@ -1036,6 +1039,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
           ),
         ]),
     "",
+    ...renderPrivateSandboxSection(options.sandboxOutput),
     ...privateSections,
   ].join("\n");
 
@@ -1115,6 +1119,48 @@ function buildSarifRunForModel(
       };
     }),
   };
+}
+
+function renderPrivateSandboxSection(sandboxOutput?: SandboxExecutionOutput): string[] {
+  if (!sandboxOutput) return [];
+  const lines: string[] = [
+    "## Offline Sandbox Execution (Scanners, Repo Tests & LLM PoC Checks)",
+    "",
+  ];
+  if (sandboxOutput.metadata.vulnDbDigest) {
+    lines.push(`- **Offline Vulnerability DB Digest:** \`${sandboxOutput.metadata.vulnDbDigest}\``);
+  }
+  if (sandboxOutput.metadata.toolTranscriptCommitment) {
+    lines.push(`- **Transcript Commitment:** \`${sandboxOutput.metadata.toolTranscriptCommitment}\``);
+  }
+  if (sandboxOutput.dependencyHydration?.method) {
+    lines.push(
+      `- **Dependency Hydration:** \`${sandboxOutput.dependencyHydration.method}\` (${sandboxOutput.dependencyHydration.hydrated ? "ok" : "skipped"}${sandboxOutput.dependencyHydration.durationMs !== undefined ? `, ${sandboxOutput.dependencyHydration.durationMs}ms` : ""})${sandboxOutput.dependencyHydration.warning ? ` — ${sandboxOutput.dependencyHydration.warning}` : ""}`,
+    );
+  }
+  if (sandboxOutput.results.length > 0) {
+    lines.push(
+      `- **Tests Passed / Failed:** ${sandboxOutput.metadata.testsPassed} passed · ${sandboxOutput.metadata.testsFailed} failed`,
+      "",
+      "| Tier | Tool | Command | Exit | Duration |",
+      "| :--- | :--- | :--- | ---: | ---: |",
+      ...sandboxOutput.results.map(
+        (r) =>
+          `| \`${r.tier}\` | \`${r.tool}\` | \`${r.command.replace(/\|/g, "\\|").slice(0, 120)}\` | \`${r.exitCode}\` | ${r.durationMs}ms |`,
+      ),
+      "",
+    );
+  } else {
+    lines.push("_No sandbox scanners, tests, or PoC checks executed in this run._", "");
+  }
+  if (sandboxOutput.skippedNotices.length > 0) {
+    lines.push(
+      "**Skipped / Fallback Notices:**",
+      ...sandboxOutput.skippedNotices.map((n) => `- \`[${n.tier}] ${n.tool}\`: ${n.reason}`),
+      "",
+    );
+  }
+  return lines;
 }
 
 function renderPrivateModelSection(
