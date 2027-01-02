@@ -158,6 +158,7 @@ jobs:
 
       - name: Verify Non-Root UID, Offline Scanners, Git Safe Directory & 23sec-runner Dry-Run
         id: smoke
+        shell: bash
         run: |
           set -euo pipefail
           id

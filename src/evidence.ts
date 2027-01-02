@@ -18,6 +18,7 @@ import {
   encodeUrlPathSegments,
   gitSafeDirArgs,
   resolveSafeVaultExtractPath,
+  trimTrailingSlashes,
 } from "./security-utils.js";
 
 export type EvidenceControlStatus = "pass" | "warn" | "fail" | "info";
@@ -485,7 +486,7 @@ export async function collectComplianceEvidence(
     if (options.scmProvider === "gitlab" && glToken && glProjectId) {
       const rawGlApiBase = (env.CI_API_V4_URL ?? "https://gitlab.com/api/v4").trim();
       const glBaseParsed = assertSafeHttpsEndpointUrl(rawGlApiBase, "CI_API_V4_URL");
-      const glApiBase = glBaseParsed.toString().replace(/\/+$/, "");
+      const glApiBase = trimTrailingSlashes(glBaseParsed.toString());
       const glUrl = `${glApiBase}/projects/${encodeURIComponent(glProjectId)}/protected_branches`;
       const glRes = await fetchJsonReadOnly(glUrl, { "PRIVATE-TOKEN": glToken }, fetchImpl);
       rawTranscripts.push({ name: "raw/gitlab-protected-branches.json", content: glRes.rawText });
@@ -543,7 +544,7 @@ export async function collectComplianceEvidence(
     const rawAdoOrgProject = (env.SEC23_AZURE_DEVOPS_PROJECT_URL ?? "").trim();
     if (options.scmProvider === "azure_devops" && adoToken && rawAdoOrgProject) {
       const adoParsed = assertSafeHttpsEndpointUrl(rawAdoOrgProject, "SEC23_AZURE_DEVOPS_PROJECT_URL");
-      const adoOrgProject = adoParsed.toString().replace(/\/+$/, "");
+      const adoOrgProject = trimTrailingSlashes(adoParsed.toString());
       const adoUrl = `${adoOrgProject}/_apis/policy/configurations?api-version=7.1`;
       const adoAuth = `Basic ${Buffer.from(`:${adoToken}`).toString("base64")}`;
       const adoRes = await fetchJsonReadOnly(adoUrl, { Authorization: adoAuth }, fetchImpl);

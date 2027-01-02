@@ -7,6 +7,7 @@ import {
   assertSafeHttpsEndpointUrl,
   assertSafeVaultRelativePath,
   gitSafeDirArgs,
+  trimSlashes,
   validateEvidenceGitBranch,
   validateEvidenceGitRemote,
   validateEvidenceGitRemoteUrl,
@@ -114,8 +115,8 @@ export function parseEvidenceBucketTarget(params: {
   allowLoopbackHttp?: boolean;
 }): ParsedBucketTarget {
   const raw = params.bucketUrl.trim();
-  const extraPrefix = (params.bucketPrefix ?? "").replace(/^\/+|\/+$/g, "");
-  const combinePrefix = (a: string, b: string) => [a.replace(/^\/+|\/+$/g, ""), b].filter(Boolean).join("/");
+  const extraPrefix = trimSlashes(params.bucketPrefix ?? "");
+  const combinePrefix = (a: string, b: string) => [trimSlashes(a), b].filter(Boolean).join("/");
 
   const validatedEndpointOrigin = params.s3Endpoint?.trim()
     ? assertSafeHttpsEndpointUrl(params.s3Endpoint.trim(), "evidence s3Endpoint", {
@@ -166,7 +167,7 @@ export function parseEvidenceBucketTarget(params: {
     allowLoopbackHttp: params.allowLoopbackHttp,
   });
   const host = parsed.hostname.toLowerCase();
-  const pathParts = parsed.pathname.replace(/^\/+|\/+$/g, "").split("/").filter(Boolean);
+  const pathParts = trimSlashes(parsed.pathname).split("/").filter(Boolean);
 
   if (host.endsWith(".r2.cloudflarestorage.com")) {
     const [bucket, ...rest] = pathParts;

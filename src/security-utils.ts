@@ -313,11 +313,31 @@ export function assertSafeHttpsEndpointUrl(
 }
 
 /**
+ * Linear-time leading/trailing slash trimmer (avoids polynomial regex backtracking).
+ */
+export function trimSlashes(input: string): string {
+  let start = 0;
+  let end = input.length;
+  while (start < end && input.charCodeAt(start) === 47) start += 1;
+  while (end > start && input.charCodeAt(end - 1) === 47) end -= 1;
+  return input.slice(start, end);
+}
+
+/**
+ * Linear-time trailing slash trimmer (avoids polynomial regex backtracking).
+ */
+export function trimTrailingSlashes(input: string): string {
+  let end = input.length;
+  while (end > 0 && input.charCodeAt(end - 1) === 47) end -= 1;
+  return input.slice(0, end);
+}
+
+/**
  * URL-encodes each path segment of a slash-delimited repository path (e.g. `owner/repo` or `group/sub/repo`),
  * rejecting empty or traversal segments.
  */
 export function encodeUrlPathSegments(rawPath: string, label = "repository path"): string {
-  const cleaned = rawPath.trim().replace(/^\/+|\/+$/g, "");
+  const cleaned = trimSlashes(rawPath.trim());
   if (!cleaned) {
     throw new Error(`Invalid ${label}: empty path.`);
   }
