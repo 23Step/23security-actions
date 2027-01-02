@@ -26,7 +26,7 @@ export interface TestingProfile {
 }
 
 export const PROFILE_PACK_VERSION = "v1.0.0" as const;
-export const ACTION_VERSION = "v1.1.0" as const;
+export const ACTION_VERSION = "v1.1.1" as const;
 
 export const METHODOLOGY_DISCLAIMER =
   "Methodology-aligned automated AI security assessment simulating the technical scope and rigor of this standard. Does not claim legal equivalence to human-accredited certifications where regulators mandate accredited human assessors.";

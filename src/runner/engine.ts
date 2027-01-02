@@ -145,6 +145,41 @@ const ANTHROPIC_EVALUATION_JSON_SCHEMA = {
   },
 } as const;
 
+const GEMINI_EVALUATION_JSON_SCHEMA = {
+  type: "object",
+  required: ["severityCounts", "domainCoverageScore", "privateFindings"],
+  properties: {
+    severityCounts: {
+      type: "object",
+      required: ["critical", "high", "medium", "low", "info"],
+      properties: {
+        critical: { type: "integer" },
+        high: { type: "integer" },
+        medium: { type: "integer" },
+        low: { type: "integer" },
+        info: { type: "integer" },
+      },
+    },
+    domainCoverageScore: { type: "integer" },
+    privateFindings: {
+      type: "array",
+      items: {
+        type: "object",
+        required: ["id", "severity", "domain", "title", "location", "description", "remediation"],
+        properties: {
+          id: { type: "string" },
+          severity: { type: "string", enum: ["critical", "high", "medium", "low", "info"] },
+          domain: { type: "string" },
+          title: { type: "string" },
+          location: { type: "string" },
+          description: { type: "string" },
+          remediation: { type: "string" },
+        },
+      },
+    },
+  },
+} as const;
+
 export function buildProviderRequestPayload(params: {
   model: ApprovedModelSpec;
   systemPrompt: string;
@@ -157,7 +192,12 @@ export function buildProviderRequestPayload(params: {
       bodyJson: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [{ role: "user", parts: [{ text: assessmentPrompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0 },
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseJsonSchema: GEMINI_EVALUATION_JSON_SCHEMA,
+          maxOutputTokens: 65536,
+          temperature: 0,
+        },
       }),
     };
   }
@@ -416,7 +456,12 @@ export class OfficialProviderEvaluator implements ModelEvaluator {
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: assessmentPrompt }] }],
-          generationConfig: { responseMimeType: "application/json", temperature: 0 },
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseJsonSchema: GEMINI_EVALUATION_JSON_SCHEMA,
+            maxOutputTokens: 65536,
+            temperature: 0,
+          },
         }),
       });
     } else if (model.provider === "anthropic") {
@@ -661,9 +706,14 @@ function parseProviderJson(rawText: string): Record<string, unknown> {
 
 function extractProviderText(provider: ApprovedModelSpec["provider"], body: Record<string, unknown>): string {
   if (provider === "google") {
-    const candidates = body.candidates as Array<{ content?: { parts?: Array<{ text?: string }> } }> | undefined;
-    const text = candidates?.[0]?.content?.parts?.[0]?.text;
-    if (text) return text;
+    const candidates = body.candidates as
+      | Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>
+      | undefined;
+    const parts = candidates?.[0]?.content?.parts ?? [];
+    const primary =
+      parts.find((p) => p.thought !== true && typeof p.text === "string" && p.text.trim().length > 0) ??
+      parts.find((p) => typeof p.text === "string" && p.text.trim().length > 0);
+    if (primary?.text) return primary.text;
   }
   if (provider === "anthropic") {
     if (body.stop_reason === "schema_enforcement_failed") {
