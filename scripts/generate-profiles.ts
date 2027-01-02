@@ -25,6 +25,7 @@ const indexEntries = TESTING_PROFILES.map((profile) => {
     version: profile.version,
     focusArea: profile.focusArea,
     rigorWeight: profile.rigorWeight,
+    runnerCapabilities: profile.runnerCapabilities,
     promptDigest,
     githubPromptPath: profile.githubPromptPath,
   };

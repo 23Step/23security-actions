@@ -4,6 +4,10 @@
   "category": "Enterprise & Regulatory",
   "focusArea": "EU essential/important entity vulnerability handling and supply-chain security.",
   "rigorWeight": 1.05,
+  "runnerCapabilities": [
+    "scan",
+    "repo-tests"
+  ],
   "controlDomains": [
     "Supply-Chain & Dependency Pinning Integrity",
     "Vulnerability Handling & Fail-Safe Architecture",

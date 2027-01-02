@@ -8,6 +8,7 @@
 | **Category** | Accreditation & Baseline |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1` |
+| **Runner Capabilities** | `scan`, `poc`, `repo-tests` |
 | **Prompt SHA-256 Digest** | `sha256:6c984e7c44d1dac09c5c54c84df98ba9711cdf80b0b24252639775aafead5956` |
 
 ## Focus Area

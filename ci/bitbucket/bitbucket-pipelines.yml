@@ -25,6 +25,9 @@ pipelines:
             - export SEC23_MODELS="gemini,opus,astra"
             - export SEC23_SKIP_IF_NO_CREDITS="false"
             - export SEC23_DRY_RUN="false"
+            - export SEC23_SANDBOX="true"
+            - export SEC23_CAPTURE_EVIDENCE="false"
+            - export SEC23_EVIDENCE_SINKS="artifact"
             - 23sec-runner attest
           artifacts:
             - .23security-artifacts/compliance-report.md

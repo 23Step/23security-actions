@@ -15,7 +15,7 @@ COPY profiles ./profiles
 RUN npm ci --ignore-scripts && npm run build
 
 FROM node:22-bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/* && \
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates ripgrep tar && rm -rf /var/lib/apt/lists/* && \
     git config --system --add safe.directory '*'
 WORKDIR /opt/23sec-runner
 COPY --from=rust-builder /build/zktls/target/release/23sec-zktls-prover /usr/local/bin/23sec-zktls-prover

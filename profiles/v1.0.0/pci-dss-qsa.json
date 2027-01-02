@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "Cardholder data environment (CDE) segmentation, payment flows, and Req 11.4 coverage.",
   "rigorWeight": 1.15,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "CDE Segmentation & PAN/SAD Zero-Leakage",
     "Payment Flow Integrity & Webhook Verification",

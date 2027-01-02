@@ -21,6 +21,12 @@
     SEC23_AUTO_PUBLISH: "false"
     SEC23_SKIP_IF_NO_CREDITS: "false"
     SEC23_DRY_RUN: "false"
+    SEC23_SANDBOX: "true"
+    SEC23_CAPTURE_EVIDENCE: "false"
+    SEC23_EVIDENCE_SINKS: "artifact"
+    # Optional long-term encrypted evidence retention (Git orphan branch or S3/R2/GCS bucket):
+    # SEC23_EVIDENCE_GIT_BRANCH: "23sec-evidence"
+    # SEC23_EVIDENCE_BUCKET_URL: "s3://your-audit-bucket/23sec" # or r2://... or gs://...
     SEC23_ARTIFACT_DIR: ".23security-artifacts"
   id_tokens:
     SEC23_OIDC_TOKEN:

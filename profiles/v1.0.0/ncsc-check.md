@@ -8,6 +8,7 @@
 | **Category** | Government & Public Sector |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1.1` |
+| **Runner Capabilities** | `scan`, `poc` |
 | **Prompt SHA-256 Digest** | `sha256:ba71b596590073a244ccacc490ee39472763bec5b1d01e36081dd8fe0c99b720` |
 
 ## Focus Area

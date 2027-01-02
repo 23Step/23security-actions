@@ -32,6 +32,51 @@ on:
         required: false
         default: false
         type: boolean
+      sandbox:
+        description: "Enable profile-scoped offline sandbox scanner/test execution inside a secretless environment (default true)"
+        required: false
+        default: true
+        type: boolean
+      repo_test_command:
+        description: "Optional allowlisted repo test command when selected profiles enable repo-tests (e.g. 'npm test')"
+        required: false
+        default: ""
+        type: string
+      capture_evidence:
+        description: "Capture crypto-sealed SOC 2 / ISO 27001 SDLC & Access evidence screenshots (stays encrypted in customer storage)"
+        required: false
+        default: false
+        type: boolean
+      evidence_sinks:
+        description: "Comma-separated storage sinks for encrypted .23sec-vault.enc: artifact, git, s3, r2, gcs (default: artifact)"
+        required: false
+        default: "artifact"
+        type: string
+      evidence_git_branch:
+        description: "Orphan Git branch name for sealed vaults when 'git' sink is enabled (default: 23sec-evidence)"
+        required: false
+        default: "23sec-evidence"
+        type: string
+      evidence_git_remote:
+        description: "Optional remote or dedicated compliance repo URL for Git evidence sink"
+        required: false
+        default: ""
+        type: string
+      evidence_bucket_url:
+        description: "Optional S3 / Cloudflare R2 / GCS bucket URL (s3://..., r2://..., gs://..., or https://...)"
+        required: false
+        default: ""
+        type: string
+      evidence_s3_endpoint:
+        description: "Optional custom S3-compatible HTTPS endpoint (required for Cloudflare R2: https://<account_id>.r2.cloudflarestorage.com)"
+        required: false
+        default: ""
+        type: string
+      evidence_s3_region:
+        description: "Optional S3/R2 region (default: us-east-1 for S3, auto for R2/GCS)"
+        required: false
+        default: ""
+        type: string
       artifact_retention_days:
         description: "Retention days for private compliance-report.md, 23sec-findings.sarif, and snapshot-opening-*.json artifacts (1-90)"
         required: false
@@ -51,6 +96,21 @@ on:
         required: false
       ASTRA_API_KEY:
         description: "Customer BYOK Astra API key (stays exclusively inside this runner; redacted from zkTLS)"
+        required: false
+      SEC23_EVIDENCE_PUBLIC_KEY:
+        description: "Optional ML-KEM-768 public key (base64url) for sealing SOC 2/ISO evidence vaults"
+        required: false
+      SEC23_EVIDENCE_ACCESS_KEY_ID:
+        description: "Optional AWS S3 / Cloudflare R2 / GCS HMAC access key ID for bucket evidence sink"
+        required: false
+      SEC23_EVIDENCE_SECRET_ACCESS_KEY:
+        description: "Optional AWS S3 / Cloudflare R2 / GCS HMAC secret key for bucket evidence sink"
+        required: false
+      SEC23_EVIDENCE_GCS_TOKEN:
+        description: "Optional Google Cloud Storage OAuth2 / Workload Identity bearer token for gs:// sink"
+        required: false
+      SEC23_GITHUB_READONLY_TOKEN:
+        description: "Optional read-only GitHub token for capturing branch protection & org 2FA evidence"
         required: false
     outputs:
       run_id:
@@ -90,10 +150,24 @@ jobs:
           INPUT_AUTO_PUBLISH: ${{ inputs.auto_publish }}
           INPUT_SKIP_IF_NO_CREDITS: ${{ inputs.skip_if_no_credits }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_SANDBOX: ${{ inputs.sandbox }}
+          INPUT_REPO_TEST_COMMAND: ${{ inputs.repo_test_command }}
+          INPUT_CAPTURE_EVIDENCE: ${{ inputs.capture_evidence }}
+          INPUT_EVIDENCE_SINKS: ${{ inputs.evidence_sinks }}
+          INPUT_EVIDENCE_GIT_BRANCH: ${{ inputs.evidence_git_branch }}
+          INPUT_EVIDENCE_GIT_REMOTE: ${{ inputs.evidence_git_remote }}
+          INPUT_EVIDENCE_BUCKET_URL: ${{ inputs.evidence_bucket_url }}
+          INPUT_EVIDENCE_S3_ENDPOINT: ${{ inputs.evidence_s3_endpoint }}
+          INPUT_EVIDENCE_S3_REGION: ${{ inputs.evidence_s3_region }}
           INPUT_ARTIFACT_DIR: .23security-artifacts
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPUS_API_KEY: ${{ secrets.OPUS_API_KEY }}
           ASTRA_API_KEY: ${{ secrets.ASTRA_API_KEY }}
+          SEC23_EVIDENCE_PUBLIC_KEY: ${{ secrets.SEC23_EVIDENCE_PUBLIC_KEY }}
+          SEC23_EVIDENCE_ACCESS_KEY_ID: ${{ secrets.SEC23_EVIDENCE_ACCESS_KEY_ID }}
+          SEC23_EVIDENCE_SECRET_ACCESS_KEY: ${{ secrets.SEC23_EVIDENCE_SECRET_ACCESS_KEY }}
+          SEC23_EVIDENCE_GCS_TOKEN: ${{ secrets.SEC23_EVIDENCE_GCS_TOKEN }}
+          SEC23_GITHUB_READONLY_TOKEN: ${{ secrets.SEC23_GITHUB_READONLY_TOKEN }}
         run: 23sec-runner attest
 
       - name: Upload Private Compliance Report & Snapshot Openings (Stays Strictly in Customer Repo)

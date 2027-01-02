@@ -8,6 +8,7 @@
 | **Category** | Enterprise & Regulatory |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1.1` |
+| **Runner Capabilities** | `scan`, `poc` |
 | **Prompt SHA-256 Digest** | `sha256:a6ef2568daf383139be256c5f2dbcf8081467d3ffdbce7bdd615ea5496e3108d` |
 
 ## Focus Area

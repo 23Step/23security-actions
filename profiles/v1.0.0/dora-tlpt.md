@@ -8,6 +8,7 @@
 | **Category** | Financial & Threat-Led (TLPT) |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1.2` |
+| **Runner Capabilities** | `scan`, `poc` |
 | **Prompt SHA-256 Digest** | `sha256:e8bf53ca17d15e853d0cb28525902afee5695449b3de02cb662e40e6d9a1038c` |
 
 ## Focus Area

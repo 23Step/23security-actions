@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "EU intelligence-led red teaming and critical-function attack paths.",
   "rigorWeight": 1.2,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "Critical Function Chained Attack Paths",
     "Identity & Federation Compromise Scenarios",

@@ -114,6 +114,24 @@ export interface SignedAttestationBundle {
     }>;
     git?: GitLockProvenanceBlock;
     zktls?: ZkTlsProvenanceBlock;
+    sandbox?: {
+      capabilitiesExecuted: Array<"scan" | "poc" | "repo-tests">;
+      toolsExecuted: string[];
+      vulnDbDigest?: string;
+      toolTranscriptCommitment?: string;
+      testsPassed: number;
+      testsFailed: number;
+    };
+    evidenceVault?: {
+      bundleSha256: string;
+      encryptionAlg: "ML-KEM-768-AES-256-GCM" | "AES-256-GCM-PBKDF2" | "NONE";
+      controlsEvaluated: number;
+      controlsPassed: number;
+      controlsFailed: number;
+      frameworks: string[];
+      sinks: Array<"artifact" | "git" | "s3" | "r2" | "gcs">;
+      capturedAt: string;
+    };
     oidc?: {
       issuer: string;
       repositoryId: string;

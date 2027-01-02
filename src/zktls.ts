@@ -9,6 +9,7 @@ import type { TestingProfile } from "./profiles.js";
 import {
   SNAPSHOT_END_MARKER,
   SNAPSHOT_START_MARKER,
+  composePromptSnapshotBody,
   detectGitOriginRepository,
   type GitRepoSnapshot,
   type SnapshotCommitmentOpening,
@@ -86,15 +87,27 @@ export function computeSystemPromptSha256(profiles: readonly TestingProfile[]): 
 export function buildGitLockedAssessmentPrompt(params: {
   profiles: readonly TestingProfile[];
   snapshot: GitRepoSnapshot;
+  sandboxTranscriptBody?: string;
 }): string {
-  const { profiles, snapshot } = params;
+  const { profiles, snapshot, sandboxTranscriptBody } = params;
+  const composedSnapshot = composePromptSnapshotBody(
+    snapshot.snapshotPromptBody,
+    sandboxTranscriptBody,
+  );
+  const sandboxNotice =
+    sandboxTranscriptBody && sandboxTranscriptBody.trim().length > 0
+      ? [
+          "The redacted snapshot block below also contains offline sandbox scanner/test/PoC execution outputs delimited by <<<23SEC_TOOL_TRANSCRIPT_START>>> ... <<<23SEC_TOOL_TRANSCRIPT_END>>>. Use them to verify CVE reachability, eliminate false positives, and confirm real exploitability.",
+        ]
+      : [];
   return [
     "Execute an independent security evaluation using ONLY these methodology-aligned profiles:",
     ...profiles.map((p) => `- ${p.name} (${p.id}@${p.version}): ${p.assessmentPrompt}`),
+    ...sandboxNotice,
     "",
     `Git Lock: commit=${snapshot.commitSha} tree=${snapshot.treeSha}`,
     `Repository read-only snapshot (${snapshot.filesAnalyzed} files, ${snapshot.totalBytesAnalyzed} bytes):`,
-    `${SNAPSHOT_START_MARKER}${snapshot.snapshotPromptBody}${SNAPSHOT_END_MARKER}`,
+    `${SNAPSHOT_START_MARKER}${composedSnapshot}${SNAPSHOT_END_MARKER}`,
     "",
     "Return ONLY valid JSON matching this exact structure (no markdown fences or commentary):",
     '{"severityCounts":{"critical":0,"high":0,"medium":0,"low":0,"info":0},"domainCoverageScore":95,"privateFindings":[{"id":"F-001","severity":"critical|high|medium|low|info","domain":"Control Domain","title":"Short title","location":"path/to/file:line","description":"Concise security analysis","remediation":"Concrete remediation"}]}',

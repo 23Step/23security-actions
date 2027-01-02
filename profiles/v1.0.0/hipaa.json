@@ -4,6 +4,10 @@
   "category": "Enterprise & Regulatory",
   "focusArea": "ePHI data handling, authorization boundaries, and audit-logging checks.",
   "rigorWeight": 1.1,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "ePHI Minimum-Necessary & Access Isolation",
     "ePHI Zero-Leakage in Logs, Errors & Caches",

@@ -8,6 +8,7 @@
 | **Category** | Enterprise & Regulatory |
 | **Version** | `v1.0.0` |
 | **Rigor Weight** | `1` |
+| **Runner Capabilities** | `scan`, `repo-tests` |
 | **Prompt SHA-256 Digest** | `sha256:53449678dcf29a6bcbb10ea7fbddd70838b05bbf7d07a54096d4e8589f62eaa1` |
 
 ## Focus Area

@@ -4,6 +4,10 @@
   "category": "Financial & Threat-Led (TLPT)",
   "focusArea": "CREST financial services threat-led assessment methodology.",
   "rigorWeight": 1.15,
+  "runnerCapabilities": [
+    "scan",
+    "poc"
+  ],
   "controlDomains": [
     "Financial Business Logic & Race Condition Flaws",
     "Multi-Stage Exploitation Chaining",
