@@ -13,6 +13,7 @@ import {
   getApprovedModelSpec,
   normalizeModelId,
   resolveModelInputs,
+  resolveRuntimeModelSpec,
 } from "../src/models.js";
 import { TESTING_PROFILES, computePromptDigest, computeRunnerCapabilities, getTestingProfile } from "../src/profiles.js";
 import { GlobalScoreConsistencyError, compute23SecScore } from "../src/scoring.js";
@@ -534,7 +535,7 @@ describe("23security-actions core security guarantees", () => {
     expect(strictPqc.errors.join(" ")).toContain("--require-pqc");
   });
 
-  it("calls Anthropic 2026-10-21 with claude-haiku-5-5, effort low, streaming JSON schema, and parses SSE thinking+text streams", async () => {
+  it("calls Anthropic 2026-10-21 with claude-opus-5-6, effort max, streaming JSON schema, and parses SSE thinking+text streams", async () => {
     const capturedRequests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     const evalJson = JSON.stringify({
       severityCounts: { critical: 0, high: 0, medium: 1, low: 2, info: 1 },
@@ -599,12 +600,27 @@ describe("23security-actions core security guarantees", () => {
       expect(req.url).toBe("https://api.anthropic.com/v1/messages");
       expect(req.headers["anthropic-version"]).toBe("2026-10-21");
       expect(req.headers["x-api-key"]).toBe("sk-ant-test-key");
-      expect(req.body.model).toBe("claude-haiku-5-5");
+      expect(req.body.model).toBe("claude-opus-5-6");
       expect(req.body.max_tokens).toBe(128000);
       expect(req.body.stream).toBe(true);
       expect(req.body.temperature).toBeUndefined();
       const outputConfig = req.body.output_config as { effort?: string; format?: { type?: string; schema?: unknown } };
-      expect(outputConfig.effort).toBe("low");
+      expect(outputConfig.effort).toBe("max");
+
+      // Dev/staging E2E model override activates ONLY with loopback SEC23_LOCAL_DEV_API + SEC23_E2E_DEV_MODEL=true
+      expect(resolveRuntimeModelSpec("gemini", {}).providerModelId).toBe("gemini-4-neon");
+      expect(
+        resolveRuntimeModelSpec("gemini", {
+          SEC23_E2E_DEV_MODEL: "true",
+          SEC23_LOCAL_DEV_API: "https://api.23security.io",
+        }).providerModelId,
+      ).toBe("gemini-4-neon");
+      expect(
+        resolveRuntimeModelSpec("gemini", {
+          SEC23_E2E_DEV_MODEL: "true",
+          SEC23_LOCAL_DEV_API: "http://127.0.0.1:8799",
+        }).providerModelId,
+      ).toBe("gemini-3.5-flash-lite");
       expect(outputConfig.format?.type).toBe("json_schema");
       const schemaStr = JSON.stringify(outputConfig.format?.schema);
       expect(schemaStr).not.toContain('"minimum"');
@@ -1749,8 +1765,10 @@ describe("23security-actions core security guarantees", () => {
         args: ["-n", "eval\\(|innerHTML", "src/"],
       });
 
-      // Script safety gate blocks network, child_process, env, and writes; allows pure read-only assertions
+      // Script safety gate blocks network, child_process, env, and writes; allows pure read-only assertions (even with URL test strings)
       expect(() => validateSafePocScript('fetch("https://evil.example")')).toThrow(/network/i);
+      expect(() => validateSafePocScript('import http from "node:http"; http.get("http://x");')).toThrow(/network/i);
+      expect(() => validateSafePocScript('const p = "https://evil.example"; console.log(p);')).not.toThrow();
       expect(() => validateSafePocScript('import { execSync } from "node:child_process"; execSync("id");')).toThrow(
         /child_process/i,
       );

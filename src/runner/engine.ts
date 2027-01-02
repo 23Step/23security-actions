@@ -7,6 +7,7 @@ import {
   getApprovedModelSpec,
   isApprovedModelId,
   resolveModelInputs,
+  resolveRuntimeModelSpec,
 } from "../models.js";
 import {
   ACTION_VERSION,
@@ -857,7 +858,7 @@ export async function executeAttestationRun(options: RunAttestationOptions): Pro
   const resolvedModelIds: ApprovedModelId[] = options.modelIds.every((id) => isApprovedModelId(id))
     ? Array.from(new Set(options.modelIds as readonly ApprovedModelId[]))
     : resolveModelInputs(options.modelIds);
-  const modelSpecs = resolvedModelIds.map((id) => getApprovedModelSpec(id));
+  const modelSpecs = resolvedModelIds.map((id) => resolveRuntimeModelSpec(id, options.env));
   const sanitizedResults: SanitizedModelAttestation[] = [];
   const zktlsReceipts: SignedZkTlsReceipt[] = [];
   const snapshotOpenings: SnapshotCommitmentOpening[] = [];

@@ -172,7 +172,7 @@ const FORBIDDEN_SANDBOX_CMD_PATTERNS: ReadonlyArray<{ label: string; regex: RegE
 
 const FORBIDDEN_POC_SCRIPT_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
   { label: "child_process execution", regex: /\b(?:node:)?child_process\b|\b(?:execSync|execFileSync|spawnSync|spawn|execFile|fork)\s*\(/i },
-  { label: "network or socket API", regex: /\b(?:node:)?(?:net|tls|dgram|dns|http|https|http2)\b|\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b/i },
+  { label: "network or socket API", regex: /(?:from|import|require\s*\()\s*["'](?:node:)?(?:net|tls|dgram|dns|http|https|http2)["']|\bimport\s*\(\s*["'](?:node:)?(?:net|tls|dgram|dns|http|https|http2)["']|\bfetch\s*\(|\bWebSocket\b|\bXMLHttpRequest\b/i },
   { label: "worker or cluster spawn", regex: /\b(?:node:)?(?:worker_threads|cluster)\b/i },
   { label: "process secret or lifecycle access", regex: /\bprocess\.(?:env|kill|binding|dlopen|chdir|umask)\b/i },
   { label: "dynamic code evaluation", regex: /\beval\s*\(|\bnew\s+Function\b/i },

@@ -6,6 +6,7 @@ import {
   assertUntamperedRunnerEnvironment,
   getApprovedModelSpec,
   resolveModelInputs,
+  resolveRuntimeModelSpec,
 } from "../models.js";
 import { computePromptDigest, getTestingProfile } from "../profiles.js";
 import { readGitTreeReadOnly } from "../git-snapshot.js";
@@ -336,7 +337,7 @@ async function main(): Promise<void> {
     // Step 3A: Execute 2-phase profile-scoped offline sandbox checks (secretless, immutable treeSha)
     // Phase 1A-C: Tier 1 offline scanners (gitleaks/trivy), secretless dependency hydration, Tier 3 repo tests, static PoCs
     // Phase 1D: LLM-proposed targeted read-only verification commands & Node/TS security probe scripts
-    const plannerModelSpec = !dryRun && modelIds.length > 0 ? getApprovedModelSpec(modelIds[0]!) : undefined;
+    const plannerModelSpec = !dryRun && modelIds.length > 0 ? resolveRuntimeModelSpec(modelIds[0]!, env) : undefined;
     const plannerApiKey = plannerModelSpec ? (env[plannerModelSpec.apiKeyEnvVar] ?? "").trim() : "";
     const sandboxOut =
       !dryRun && sandboxEnabled

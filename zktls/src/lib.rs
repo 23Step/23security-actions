@@ -40,8 +40,7 @@ pub fn approved_model_binding(model_id: &str) -> Option<(&'static str, &'static 
         "gemini-neon-1-xhard" | "gemini-neon xhard" => Some((
             "google",
             "generativelanguage.googleapis.com",
-            // Temporary testing override: fastest/cheapest Free-Tier-capable Gemini model (revert to gemini-4-neon after E2E testing)
-            "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+            "/v1beta/models/gemini-4-neon:generateContent",
             "23Sec-V1.0-Gemini",
         )),
         "opus-5.6-max" | "opus 5.6 max" => Some((
